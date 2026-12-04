@@ -168,6 +168,9 @@ done
 # ---------------------------------------------------------------------------
 if [ -f "$SCRIPT_DIR/overlays/tft9341.dtbo" ] && [ -d "$BOOT/overlays" ]; then
     install -m 0644 "$SCRIPT_DIR/overlays/tft9341.dtbo" "$BOOT/overlays/tft9341.dtbo"
+    log "panel overlay installed: $BOOT/overlays/tft9341.dtbo"
+else
+    log "warning: panel overlay or $BOOT/overlays missing; the SPI display will not work"
 fi
 
 if [ -f "$CONFIG_TXT" ]; then
@@ -179,8 +182,14 @@ if [ -f "$CONFIG_TXT" ]; then
         printf '%s\n' "$LINE" >> "$CONFIG_TXT"
     fi
     grep -q '^dtparam=spi=on' "$CONFIG_TXT" || printf 'dtparam=spi=on\n' >> "$CONFIG_TXT"
-    if grep -q '^dtoverlay=vc4-kms-v3d' "$CONFIG_TXT"; then
-        log "warning: vc4-kms-v3d is enabled; the legacy fbtft panel needs it off"
+    # Fresh desktop images enable the VC4 KMS driver for HDMI.  The SPI panel
+    # goes through fbtft/fbdev instead, and with KMS active /dev/dri/card0 is
+    # created and the display stack may pick HDMI rather than /dev/fb1.  Turn
+    # it off so a freshly flashed card behaves like the tested setup.
+    if grep -qE '^[[:space:]]*dtoverlay=vc4-(kms|fkms)-v3d' "$CONFIG_TXT"; then
+        sed -i -E 's~^([[:space:]]*)dtoverlay=vc4-(kms|fkms)-v3d~\1#dtoverlay=vc4-\2-v3d~' \
+            "$CONFIG_TXT"
+        log "disabled vc4-kms-v3d (the SPI panel uses the legacy fbdev path)"
     fi
     # ext4/mmc/SD are built into this kernel, so the 16 MB initramfs only adds
     # firmware read time on a slow card.  display_auto_detect probes for a DSI
