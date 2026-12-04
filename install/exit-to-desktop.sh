@@ -63,6 +63,29 @@ PASSWD="$ROOT/etc/passwd"
 # too slow on a Pi Zero.  The camera already writes fb1 directly; the desktop
 # has to do the same or it will be a slideshow.
 # ---------------------------------------------------------------------------
+# A freshly flashed Bookworm image has no 99-fbdev.conf at all, so Xorg would
+# fall back to the firmware framebuffer (HDMI) instead of the SPI panel.
+XF_DIR="$(dirname "$XF")"
+if [ -n "$XF_DIR" ] && [ ! -d "$XF_DIR" ]; then
+    mkdir -p "$XF_DIR" 2>/dev/null || true
+fi
+if [ -d "$XF_DIR" ] && [ ! -f "$XF" ]; then
+    cat > "$XF" <<'EOF'
+# ZeroSnap: draw Xorg straight into the SPI panel's framebuffer.
+Section "Device"
+    Identifier "LCD-fbdev"
+    Driver     "fbdev"
+    Option     "fbdev" "/dev/fb1"
+EndSection
+
+Section "Screen"
+    Identifier "LCD-fbdev"
+    Device     "LCD-fbdev"
+EndSection
+EOF
+    log "Xorg: created $XF (/dev/fb1)"
+fi
+
 if [ -f "$XF" ]; then
     if ! grep -Eq 'Option[[:space:]]+"fbdev"[[:space:]]+"/dev/fb1"' "$XF"; then
         if [ ! -f "$XF.zerosnap.bak" ]; then

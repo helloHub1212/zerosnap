@@ -140,8 +140,9 @@ sed -E \
     "$CMDLINE" \
     | tr -s ' ' | sed -E -e 's/^ //' -e 's/ $//' > "$TMPLINE"
 
+# cmdline.txt must be a single line: the firmware does not parse a second one.
 {
-    cat "$TMPLINE"
+    tr -d '\n' < "$TMPLINE"
     printf ' systemd.run=/boot/firmware/zerosnap-deploy/deploy/firstboot.sh'
     printf ' systemd.run_success_action=reboot'
     printf ' systemd.run_failure_action=reboot'
