@@ -1,4 +1,4 @@
-# ZeroSnap: pure Windows deployment (no WSL, no ext4 driver).
+﻿# ZeroSnap: pure Windows deployment (no WSL, no ext4 driver).
 #
 # Windows cannot read the ext4 root partition, so this script only touches the
 # FAT boot partition (bootfs), which Windows handles natively.  It copies a
@@ -46,7 +46,7 @@ if ($BootDrive) {
     }
     if ($volumes.Count -gt 1) {
         $letters = ($volumes | ForEach-Object { $_.DriveLetter }) -join ", "
-        Fail "找到多张卡（$letters）。请用 -BootDrive <盘符> 指定"
+        Fail "找到多张卡（$letters）。请用 -BootDrive 盘符 指定"
     }
     $letter = $volumes[0].DriveLetter
 }
