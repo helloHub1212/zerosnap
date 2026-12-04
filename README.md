@@ -96,11 +96,59 @@ adds `speed=32000000,fps=60,txbuflen=65536` to `config.txt`.
 
 ## Install
 
-On a fresh **Raspberry Pi OS Bookworm (32-bit, Lite)**:
+Use a **Raspberry Pi OS Bookworm 32-bit "with desktop"** card. Not Lite: the
+camera works on Lite, but **退出到桌面** needs LXDE / LightDM / lxpanel /
+pcmanfm.
+
+### Option 1: one-command deployment from a PC (recommended)
+
+Nothing has to run on the Pi: the card is mounted on the PC, the UI is
+cross-compiled, and the installer edits the card directly.
+
+**Linux** (`clang` + `lld` + `rsync` + `python3`):
+
+```bash
+sudo apt install -y clang lld rsync python3
+git clone https://github.com/hellohub1212/zerosnap.git
+cd zerosnap
+sudo bash deploy/deploy.sh
+# more than one card attached:
+# sudo bash deploy/deploy.sh --disk /dev/sdX
+```
+
+**Windows** (WSL2 + one Linux distro, installed once):
+
+```powershell
+wsl --install -d Ubuntu
+git clone https://github.com/hellohub1212/zerosnap.git
+cd zerosnap
+powershell -ExecutionPolicy Bypass -File deploy\deploy.ps1
+```
+
+The Windows launcher elevates itself, attaches the card to WSL2 with
+`wsl --mount` (Windows cannot read ext4), installs the build dependencies on
+first use, then runs the same Linux deployer. Both versions find the card,
+mount it, cross-compile, install, configure autologin and unmount safely.
+
+To flash the image in the same command, pass the image and the whole disk:
+
+```bash
+sudo bash deploy/deploy.sh --disk /dev/sdX --image raspios-bookworm-armhf.img.xz
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\deploy.ps1 -DiskNumber 2 -Image .\raspios-bookworm-armhf.img.xz
+```
+
+### Option 2: install on the Pi
+
+Requires LightDM desktop autologin to be enabled (Raspberry Pi Imager
+settings, or `sudo raspi-config` → `System Options` → `Boot / Auto Login` →
+`Desktop Autologin`). The one-command deployer above configures this for you.
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential python3-picamera2 python3-numpy python3-pil
+sudo apt install -y build-essential git python3-picamera2 python3-numpy python3-pil
 
 git clone https://github.com/hellohub1212/zerosnap.git
 cd zerosnap
@@ -134,14 +182,18 @@ sudo systemctl start zerosnap-desktop   # camera -> desktop
 sudo systemctl start zerosnap-ui        # desktop -> camera
 ```
 
-### Cross-compiling from a PC
+### Manual cross-compile
 
-With the SD card mounted and `clang` + `lld` installed, no emulator is needed:
+`deploy/` wraps the two steps below; run them by hand when you want control over
+the mount points:
 
 ```bash
 sudo bash native/build-arm.sh --root /mnt/card
 sudo bash install/install.sh --root /mnt/card --boot /mnt/cardboot
 ```
+
+`clang` + `lld` cross-compile straight to ARMv6 with no emulator; without them
+the build falls back to `qemu-user-static` and the card's own gcc.
 
 ## Touch calibration
 
@@ -240,6 +292,7 @@ native/              C11 UI, zero third-party dependencies
   tools/gen_font.py    build-time text atlas generator
   tools/make_screenshots.py  README screenshots from the real UI
 install/             installer, systemd unit, launcher, panel overlay
+deploy/              one-command PC deployment (Linux shell + Windows PowerShell/WSL)
 docs/                architecture, tuning, screenshots
 ```
 

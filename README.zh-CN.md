@@ -88,11 +88,57 @@ X11 → 传统 framebuffer → `fbcp` → `vc_dispmanx_snapshot()` → SPI 屏�
 
 ## 安装
 
-在全新的 **Raspberry Pi OS Bookworm（32 位 Lite）** 上：
+准备一张 **Raspberry Pi OS Bookworm 32 位「with desktop」** 的 SD 卡。
+注意不是 Lite：相机模式在 Lite 上也能跑，但「退出到桌面」需要
+LXDE / LightDM / lxpanel / pcmanfm。
+
+### 方式一：电脑一键部署（推荐）
+
+不用在 Pi 上接显示器或键盘，整张卡在电脑上完成部署。
+
+**Linux**（需要 `clang` + `lld` + `rsync` + `python3`）：
+
+```bash
+sudo apt install -y clang lld rsync python3
+git clone https://github.com/hellohub1212/zerosnap.git
+cd zerosnap
+sudo bash deploy/deploy.sh
+# 卡不止一张时手动指定整张卡：
+# sudo bash deploy/deploy.sh --disk /dev/sdX
+```
+
+**Windows**（需要 WSL2 + 一个 Linux 发行版，装一次即可）：
+
+```powershell
+wsl --install -d Ubuntu
+git clone https://github.com/hellohub1212/zerosnap.git
+cd zerosnap
+powershell -ExecutionPolicy Bypass -File deploy\deploy.ps1
+```
+
+Windows 版会自动请求管理员权限（通过 `wsl --mount` 读取 ext4 分区），
+首次会调用 apt 在 WSL 里安装编译依赖。脚本会自动定位卡、挂载、交叉编译、
+写入项目、配置自动登录，最后安全卸载。
+
+想顺便烧录镜像，加上镜像路径并指定整张卡：
+
+```bash
+sudo bash deploy/deploy.sh --disk /dev/sdX --image raspios-bookworm-armhf.img.xz
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\deploy.ps1 -DiskNumber 2 -Image .\raspios-bookworm-armhf.img.xz
+```
+
+### 方式二：在 Pi 上安装
+
+前提：已开启桌面自动登录（Raspberry Pi Imager 里设置，或首次开机后
+`sudo raspi-config` → `System Options` → `Boot / Auto Login` → `Desktop Autologin`）。
+一键部署脚本会自动完成这一步，手动安装时需要自己确认。
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential python3-picamera2 python3-numpy python3-pil
+sudo apt install -y build-essential git python3-picamera2 python3-numpy python3-pil
 
 git clone https://github.com/hellohub1212/zerosnap.git
 cd zerosnap
@@ -124,14 +170,17 @@ sudo systemctl start zerosnap-desktop   # 相机 -> 桌面
 sudo systemctl start zerosnap-ui        # 桌面 -> 相机
 ```
 
-### 在电脑上交叉编译
+### 手动交叉编译
 
-把 SD 卡挂到电脑，装了 `clang` + `lld` 就不需要任何模拟器：
+`deploy/` 已经封装了下面两步；需要自己控制挂载点时可以手动执行：
 
 ```bash
 sudo bash native/build-arm.sh --root /mnt/card
 sudo bash install/install.sh --root /mnt/card --boot /mnt/cardboot
 ```
+
+PC 上装了 `clang` + `lld` 就能直接交叉编译，不需要模拟器；没有它们时会自动
+退回到 `qemu-user-static` + 卡上的 gcc。
 
 ## 触摸校准
 
@@ -224,6 +273,7 @@ native/              C11 界面，零第三方依赖
   tools/gen_font.py    构建期字体图集生成器
   tools/make_screenshots.py  从真实界面生成 README 截图
 install/             安装脚本、systemd 单元、启动脚本、屏幕 overlay
+deploy/              电脑端一键部署（Linux shell + Windows PowerShell/WSL）
 docs/                架构、调优、截图
 ```
 
