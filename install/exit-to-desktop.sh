@@ -290,8 +290,15 @@ lightdm = os.path.join(root, "etc/lightdm/lightdm.conf")
 if os.path.exists(lightdm):
     lines = replace_key(read_lines(lightdm), "autologin-session", session, "Seat:*")
     lines = replace_key(lines, "user-session", session, "Seat:*")
+    # A freshly flashed image may not have autologin configured yet.  Both the
+    # direct and the first-boot install paths must leave LightDM able to log
+    # the desktop user in.
+    if user:
+        lines = replace_key(lines, "autologin-user", user, "Seat:*")
+        lines = replace_key(lines, "autologin-user-timeout", "0", "Seat:*")
     write_lines(lightdm, lines)
-    print(f"[exit-to-desktop] lightdm autologin-session={session}")
+    print(f"[exit-to-desktop] lightdm autologin-session={session}"
+          + (f" autologin-user={user}" if user else ""))
 else:
     print(f"[exit-to-desktop] warning: {lightdm} not found")
 
