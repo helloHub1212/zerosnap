@@ -107,6 +107,14 @@ log "daemon installed: $APP_DIR/daemon.py"
 install -m 0755 "$SCRIPT_DIR/start-camera.sh" "$INSTALL_DIR/start-camera.sh"
 install -m 0755 "$SCRIPT_DIR/exit-to-desktop.sh" "$INSTALL_DIR/exit-to-desktop.sh"
 install -m 0755 "$SCRIPT_DIR/return-to-camera.sh" "$INSTALL_DIR/return-to-camera.sh"
+# The desktop session wrapper + crash reporter are installed next to
+# exit-to-desktop.sh so its `--prepare` pass can copy them onto the card.
+install -m 0755 "$SCRIPT_DIR/zerosnap-desktop-session.sh" \
+        "$INSTALL_DIR/zerosnap-desktop-session.sh"
+install -m 0755 "$SCRIPT_DIR/zerosnap-desktop-report.sh" \
+        "$INSTALL_DIR/zerosnap-desktop-report.sh"
+install -m 0644 "$SCRIPT_DIR/zerosnap-desktop.desktop" \
+        "$INSTALL_DIR/zerosnap-desktop.desktop"
 install -m 0644 "$SCRIPT_DIR/zerosnap-ui.service" "$UNIT_DIR/zerosnap-ui.service"
 install -m 0644 "$SCRIPT_DIR/zerosnap-desktop.service" \
         "$UNIT_DIR/zerosnap-desktop.service"

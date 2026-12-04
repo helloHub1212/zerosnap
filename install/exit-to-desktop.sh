@@ -13,6 +13,12 @@
 # so starting LightDM without this helper gives a black panel.  The helper
 # switches Xorg to /dev/fb1, makes sure LightDM's autologin session is the
 # desktop (not the old `camera` X session), and then starts LightDM.
+#
+# The session is `zerosnap-desktop`, not stock `LXDE-pi-x`.  It runs
+# /usr/local/bin/zerosnap-desktop-session, which pins conservative GTK settings
+# (LXDE's panel/file manager otherwise SIGSEGV on the 16-bpp fbdev server) and
+# falls back to the camera if the desktop still fails, instead of leaving a
+# black screen with only a mouse cursor.
 set -u
 
 ROOT=""
@@ -44,7 +50,7 @@ if [ "$PREPARE" -eq 0 ] && [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
-SESSION=LXDE-pi-x
+SESSION=zerosnap-desktop
 XF="$ROOT/etc/X11/xorg.conf.d/99-fbdev.conf"
 LIGHTDM="$ROOT/etc/lightdm/lightdm.conf"
 DEFAULTS="$ROOT/etc/default/zerosnap"
@@ -157,6 +163,35 @@ if [ -n "${CAMERA_HOME:-}" ] && [ -f "$PASSWD" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# 2b. Install the session wrapper LightDM will run.
+#
+# Stock LXDE starts /usr/bin/startlxde-pi directly.  On the SPI panel that
+# session dies: lxpanel and pcmanfm are GTK3 and crash with SIGSEGV a few
+# seconds after start on the 16-bpp fbdev server, leaving a black screen with
+# only a mouse cursor.  The wrapper pins conservative GTK settings, clears
+# stale GUI caches, and returns to the camera if the desktop still fails.
+# ---------------------------------------------------------------------------
+SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+install_session_file() {
+    local name="$1" dest="$2" mode="$3"
+    if [ ! -f "$SRC_DIR/$name" ]; then
+        log "警告：缺少 $SRC_DIR/$name，桌面会话可能无法启动"
+        return 0
+    fi
+    if ! install -D -m "$mode" "$SRC_DIR/$name" "$ROOT$dest"; then
+        log "警告：无法写入 $ROOT$dest"
+    fi
+}
+
+install_session_file zerosnap-desktop-session.sh \
+    /usr/local/bin/zerosnap-desktop-session 0755
+install_session_file zerosnap-desktop-report.sh \
+    /usr/local/bin/zerosnap-desktop-report 0755
+install_session_file zerosnap-desktop.desktop \
+    /usr/share/xsessions/zerosnap-desktop.desktop 0644
+
+# ---------------------------------------------------------------------------
 # 3. LightDM autologin session + the two per-user copies.
 #
 # Three files can override each other: lightdm.conf, ~/.dmrc and AccountsService.
@@ -250,8 +285,9 @@ def replace_key(lines, key, value, section):
 # lightdm.conf: run the desktop session, not the old camera X session.
 lightdm = os.path.join(root, "etc/lightdm/lightdm.conf")
 if os.path.exists(lightdm):
-    write_lines(lightdm, replace_key(read_lines(lightdm), "autologin-session",
-                                     session, "Seat:*"))
+    lines = replace_key(read_lines(lightdm), "autologin-session", session, "Seat:*")
+    lines = replace_key(lines, "user-session", session, "Seat:*")
+    write_lines(lightdm, lines)
     print(f"[exit-to-desktop] lightdm autologin-session={session}")
 else:
     print(f"[exit-to-desktop] warning: {lightdm} not found")

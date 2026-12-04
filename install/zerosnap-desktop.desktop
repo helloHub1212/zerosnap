@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=ZeroSnap Desktop
+Comment=LXDE desktop configured for the ZeroSnap SPI panel
+Exec=/usr/local/bin/zerosnap-desktop-session

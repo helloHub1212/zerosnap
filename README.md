@@ -115,10 +115,18 @@ The installer:
 3. adds the panel overlay and tuning to `config.txt`;
 4. pre-compiles `libyuv420.so` so boot never runs a compiler;
 5. creates `/boot/firmware/Camera` and its `.preview` cache;
-6. points Xorg at `/dev/fb1` and sets LightDM's autologin session to LXDE.
+6. points Xorg at `/dev/fb1` and sets LightDM's autologin session to
+   `zerosnap-desktop` (not the stock `LXDE-pi-x`).
 
 Back to the desktop: **Settings → 退出到桌面**. The camera stops cleanly and
 LightDM starts LXDE; the **ZeroSnap 相机** icon on the desktop switches back.
+
+The SPI panel is a 16-bpp fbdev X server, and stock LXDE's `lxpanel` /
+`pcmanfm` (both GTK3) segfault a few seconds after starting, leaving only a
+mouse cursor.  The `zerosnap-desktop` session pins conservative GTK settings
+and clears the GUI caches before starting LXDE.  If the desktop still fails it
+returns to the camera instead of leaving a black screen, and writes a
+diagnostic bundle to `/boot/firmware/zerosnap-desktop-crash.log`.
 The command-line equivalents are:
 
 ```bash

@@ -107,10 +107,17 @@ sudo reboot
 3. 写入屏幕 overlay 和刷新参数；
 4. 预编译 `libyuv420.so`，保证开机不需要调用编译器；
 5. 创建 `/boot/firmware/Camera` 和 `.preview` 缓存目录；
-6. 把 Xorg 指到 `/dev/fb1`，并把 LightDM 的自动登录会话设成 LXDE。
+6. 把 Xorg 指到 `/dev/fb1`，并把 LightDM 的自动登录会话设成
+   `zerosnap-desktop`（不是原版 `LXDE-pi-x`）。
 
 回到桌面：**设置 → 退出到桌面**。相机会先正常停止，然后 LightDM 启动
-LXDE；桌面上的 **ZeroSnap 相机** 图标可以一键切回相机。命令行等价于：
+LXDE；桌面上的 **ZeroSnap 相机** 图标可以一键切回相机。
+
+SPI 屏是 16 位色的 fbdev X 服务器，原版 LXDE 的 `lxpanel` / `pcmanfm`
+（GTK3）在这里会启动几秒后段错误，最后只剩一个鼠标指针。`zerosnap-desktop`
+会话会先固定一组保守的 GTK 设置、清掉 GUI 缓存，再启动 LXDE；如果桌面仍然
+起不来，它会自动退回相机而不是停在黑屏，并把诊断写到
+`/boot/firmware/zerosnap-desktop-crash.log`。命令行等价于：
 
 ```bash
 sudo systemctl start zerosnap-desktop   # 相机 -> 桌面
