@@ -115,6 +115,8 @@ install -m 0755 "$SCRIPT_DIR/zerosnap-desktop-report.sh" \
         "$INSTALL_DIR/zerosnap-desktop-report.sh"
 install -m 0644 "$SCRIPT_DIR/zerosnap-desktop.desktop" \
         "$INSTALL_DIR/zerosnap-desktop.desktop"
+install -m 0644 "$SCRIPT_DIR/99-zerosnap-core.conf" \
+        "$INSTALL_DIR/99-zerosnap-core.conf"
 install -m 0644 "$SCRIPT_DIR/zerosnap-ui.service" "$UNIT_DIR/zerosnap-ui.service"
 install -m 0644 "$SCRIPT_DIR/zerosnap-desktop.service" \
         "$UNIT_DIR/zerosnap-desktop.service"

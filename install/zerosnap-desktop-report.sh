@@ -12,7 +12,7 @@ set -u
 
 MODE="${1:-file}"
 HOME="${HOME:-/home/pi}"
-CACHE="$HOME/.cache/zerosnap"
+CACHE="$HOME/.cache/zerosnap-desktop"
 mkdir -p "$CACHE" 2>/dev/null || true
 LOCAL="$CACHE/desktop-crash.log"
 
@@ -61,9 +61,10 @@ collect() {
     as_root dmesg 2>/dev/null \
         | grep -i -E 'segfault|trap|alignment|oom|killed process' | tail -40
     echo
-    echo "== core dump settings"
+    echo "== core dump settings / captured cores"
     cat /proc/sys/kernel/core_pattern 2>/dev/null
     cat /proc/sys/debug/exception-trace 2>/dev/null
+    as_root ls -la /var/crash/zerosnap/ 2>/dev/null
     echo
     echo "== processes"
     ps -eo pid,ppid,stat,etime,comm,args 2>/dev/null \

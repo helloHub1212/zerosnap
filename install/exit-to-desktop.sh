@@ -190,6 +190,9 @@ install_session_file zerosnap-desktop-report.sh \
     /usr/local/bin/zerosnap-desktop-report 0755
 install_session_file zerosnap-desktop.desktop \
     /usr/share/xsessions/zerosnap-desktop.desktop 0644
+install_session_file 99-zerosnap-core.conf \
+    /etc/sysctl.d/99-zerosnap-core.conf 0644
+install -d -m 1777 "$ROOT/var/crash/zerosnap" 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 # 3. LightDM autologin session + the two per-user copies.
@@ -344,6 +347,12 @@ for unit in udisks2.service accounts-daemon.service; do
         log "已启动 $unit"
     fi
 done
+
+# Apply the core-dump setting now as well (a reboot would pick it up via
+# sysctl.d, but the user usually exits to desktop without rebooting).
+if command -v sysctl >/dev/null 2>&1 && [ -f /etc/sysctl.d/99-zerosnap-core.conf ]; then
+    sysctl -p /etc/sysctl.d/99-zerosnap-core.conf >/dev/null 2>&1 || true
+fi
 
 # Pick up a freshly written override.  In the common case the installer
 # already wrote it, so skip the ~4 s daemon-reload unless the unit that systemd

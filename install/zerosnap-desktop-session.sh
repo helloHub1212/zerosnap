@@ -23,7 +23,9 @@
 set -u
 
 HOME="${HOME:-/home/pi}"
-STATE_DIR="$HOME/.cache/zerosnap"
+# The camera daemon's ~/.cache/zerosnap is root-owned on installed cards, so the
+# desktop session needs its own writable directory.
+STATE_DIR="$HOME/.cache/zerosnap-desktop"
 mkdir -p "$STATE_DIR" 2>/dev/null || true
 LOG="$STATE_DIR/desktop.log"
 REPORT=/usr/local/bin/zerosnap-desktop-report
@@ -46,6 +48,11 @@ log() {
 # MESA_SHADER_CACHE_DISABLE avoids loading a possibly corrupt shader cache.
 # ---------------------------------------------------------------------------
 export GDK_BACKEND=x11
+export XDG_SESSION_TYPE=x11
+# This card used to autologin into a Wayland session.  A leftover
+# WAYLAND_DISPLAY makes GDK pick the Wayland backend while lxpanel/pcmanfm are
+# X11 clients; that ends in "invalid cast from GdkWaylandDisplay" and SIGSEGV.
+unset WAYLAND_DISPLAY
 export NO_AT_BRIDGE=1
 export GTK_MODULES=
 export XLIB_SKIP_ARGB_VISUALS=1
@@ -53,6 +60,11 @@ export LIBGL_ALWAYS_SOFTWARE=1
 export GALLIUM_DRIVER=llvmpipe
 export MESA_SHADER_CACHE_DISABLE=1
 export GSETTINGS_BACKEND=memory
+
+# The kernel does not log "segfault at ..." for these crashes.  A core dump in
+# /var/crash/zerosnap gives us a real backtrace instead.  The limit is raised
+# here so it applies to startlxde-pi and every GTK app it spawns.
+ulimit -c unlimited 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 # 2. Drop stale per-user GUI caches.
