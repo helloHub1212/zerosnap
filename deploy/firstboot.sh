@@ -58,6 +58,24 @@ if [ ! -f "$PAYLOAD/install/install.sh" ]; then
     exit 1
 fi
 
+# A Windows git checkout (core.autocrlf) can turn every .sh/.service into
+# CRLF, which dash/bash and systemd reject.  Normalise the payload before
+# running it, whatever produced the copy.
+CR=$(printf '\r')
+find "$PAYLOAD/install" "$PAYLOAD/deploy" -type f \
+    \( -name '*.sh' -o -name '*.service' -o -name '*.timer' \
+       -o -name '*.target' -o -name '*.desktop' -o -name '*.conf' \) \
+    2>/dev/null \
+    | while IFS= read -r f; do
+        if LC_ALL=C grep -q "$CR" "$f" 2>/dev/null; then
+            tmp="$f.lf"
+            if sed 's/\r$//' "$f" > "$tmp" 2>/dev/null && cat "$tmp" > "$f"; then
+                log "normalised CRLF: $f"
+            fi
+            rm -f "$tmp"
+        fi
+    done
+
 log "running install.sh with prebuilt ARM binaries"
 env ZEROSNAP_PREBUILT=1 bash "$PAYLOAD/install/install.sh"
 rc=$?

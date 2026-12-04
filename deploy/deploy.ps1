@@ -82,11 +82,23 @@ Info "复制部署包到 $dest ..."
 $rc = $LASTEXITCODE
 if ($rc -ge 8) { Fail "复制失败（robocopy 退出码 $rc）" }
 
-# Make sure the entry script uses LF line endings; cmd.exe/PowerShell may have
-# normalised it to CRLF and sh would then fail on the shebang and every line.
-$firstboot = Join-Path $dest "deploy\firstboot.sh"
-$text = [IO.File]::ReadAllText($firstboot) -replace "`r`n", "`n"
-[IO.File]::WriteAllText($firstboot, $text, ([Text.UTF8Encoding]::new($false)))
+# Git for Windows (core.autocrlf) may have checked the shell scripts and
+# systemd units out as CRLF; bash and systemd reject that.  Normalise every
+# text file the Pi will parse before writing the card.
+$lfExt = @(".sh", ".service", ".timer", ".target", ".desktop", ".conf", ".rules", ".dts", ".py")
+$lfFixed = 0
+Get-ChildItem -LiteralPath $dest -Recurse -File | Where-Object {
+    $lfExt -contains $_.Extension.ToLowerInvariant()
+} | ForEach-Object {
+    $text = [IO.File]::ReadAllText($_.FullName)
+    if ($text.Contains("`r")) {
+        [IO.File]::WriteAllText($_.FullName,
+            ($text -replace "`r`n", "`n" -replace "`r", "`n"),
+            ([Text.UTF8Encoding]::new($false)))
+        $script:lfFixed++
+    }
+}
+if ($script:lfFixed -gt 0) { Info "已把 $script:lfFixed 个脚本/配置转换为 LF" }
 
 # --- reset the one-shot markers -------------------------------------------
 foreach ($name in @("zerosnap-firstboot.status", "zerosnap-firstboot.done")) {
