@@ -1,19 +1,18 @@
 #!/bin/bash
 # ZeroSnap: one-command, PC-side deployment onto an already-flashed SD card.
 #
-# Nothing runs on the Pi.  The card is mounted on the PC, the native UI is
-# cross-compiled for ARMv6, and install.sh edits the card directly.
+# This is the Linux path: it mounts both partitions and installs directly, so
+# the card is ready as soon as it is unmounted (no first boot needed).
 #
 # Linux (run from the repository):
 #     sudo bash deploy/deploy.sh
 #     sudo bash deploy/deploy.sh --disk /dev/sdX
 #     sudo bash deploy/deploy.sh --disk /dev/sdX --image raspios.img.xz
 #
-# Windows (PowerShell, run from the repository):
+# Windows cannot read ext4; use the FAT first-boot deployer instead:
 #     powershell -ExecutionPolicy Bypass -File deploy\deploy.ps1
-#
-# The Windows launcher attaches the card to WSL2 and then calls this same
-# script with --wsl-base, so there is only one deployment implementation.
+# On Linux without clang you can use the same FAT path:
+#     sudo bash deploy/deploy-fat.sh
 #
 # The card must already contain Raspberry Pi OS Bookworm 32-bit **with the
 # desktop** (LXDE / LightDM).  A Lite image can run the camera but cannot use
@@ -27,7 +26,6 @@ ROOT=""
 BOOT=""
 DISK=""
 IMAGE=""
-WSL_BASE=""
 ASSUME_YES=0
 EXTERNAL=0
 
@@ -36,14 +34,13 @@ warn() { printf '[deploy] 警告：%s\n' "$*" >&2; }
 die()  { printf '[deploy] 错误：%s\n' "$*" >&2; exit 1; }
 
 usage() {
-    sed -n '2,22p' "$0"
+    sed -n '2,19p' "$0"
 }
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --root)      ROOT="${2:-}"; ROOT="${ROOT%/}"; shift 2 ;;
         --boot)      BOOT="${2:-}"; BOOT="${BOOT%/}"; shift 2 ;;
-        --wsl-base)  WSL_BASE="${2:-}"; WSL_BASE="${WSL_BASE%/}"; shift 2 ;;
         --disk)      DISK="${2:-}"; shift 2 ;;
         --image)     IMAGE="${2:-}"; shift 2 ;;
         --yes|-y)    ASSUME_YES=1; shift ;;
@@ -63,22 +60,7 @@ confirm() {
     esac
 }
 
-# ---------------------------------------------------------------------------
-# WSL mode: the PowerShell launcher already mounted the partitions and passes
-# the /mnt/wsl/PHYSICALDRIVEn prefix.  Find boot/root by content, not by number.
-# ---------------------------------------------------------------------------
-if [ -n "$WSL_BASE" ]; then
-    for dir in "$WSL_BASE"p* "$WSL_BASE"/*; do
-        [ -d "$dir" ] || continue
-        [ -f "$dir/config.txt" ] && BOOT="$dir"
-        [ -f "$dir/etc/os-release" ] && ROOT="$dir"
-    done
-    [ -n "$ROOT" ] && [ -n "$BOOT" ] \
-        || die "在 $WSL_BASE 下没有找到同时含 config.txt 和 /etc/os-release 的分区"
-    EXTERNAL=1
-fi
-
-# Explicit --root/--boot (also used by the WSL launcher).
+# Explicit --root/--boot: the partitions are already mounted.
 if [ -n "$ROOT" ] || [ -n "$BOOT" ]; then
     [ -n "$ROOT" ] && [ -n "$BOOT" ] \
         || die "--root 和 --boot 必须同时给出"

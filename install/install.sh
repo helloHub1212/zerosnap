@@ -36,13 +36,20 @@ elif [ -z "$BOOT" ]; then
     BOOT="$ROOT/boot/firmware"
 fi
 
-INSTALL_DIR="$ROOT$PREFIX"
+if [ "$ROOT" = "/" ]; then
+    INSTALL_DIR="$PREFIX"
+else
+    INSTALL_DIR="$ROOT$PREFIX"
+fi
 APP_DIR="$INSTALL_DIR/app"
 BIN_DIR="$INSTALL_DIR/bin"
 LIB_DIR="$INSTALL_DIR/lib"
 UNIT_DIR="$ROOT/etc/systemd/system"
 CONFIG_TXT="$BOOT/config.txt"
 MEDIA_DIR="$BOOT/Camera"
+# ARMv6 binaries committed under deploy/prebuilt.  The FAT first-boot installer
+# sets ZEROSNAP_PREBUILT=1 so the Pi never needs gcc/make.
+PREBUILT_DIR="${ZEROSNAP_PREBUILT_DIR:-$REPO_DIR/deploy/prebuilt}"
 
 log() { printf '[zerosnap] %s\n' "$*"; }
 die() { printf '[zerosnap] error: %s\n' "$*" >&2; exit 1; }
@@ -66,11 +73,20 @@ log "prefix: $PREFIX"
 # 1. Binaries
 # ---------------------------------------------------------------------------
 if [ "$ROOT" = "/" ]; then
-    log "building on the device"
-    make -C "$NATIVE_DIR" -j"$(nproc 2>/dev/null || echo 2)"
-    install -d -m 0755 "$BIN_DIR"
-    install -m 0755 "$NATIVE_DIR/zerosnap-ui" "$BIN_DIR/zerosnap-ui"
-    install -m 0755 "$NATIVE_DIR/zerosnap-bench" "$BIN_DIR/zerosnap-bench"
+    if [ "${ZEROSNAP_PREBUILT:-0}" = "1" ] && [ -x "$PREBUILT_DIR/zerosnap-ui" ]; then
+        log "using prebuilt ARM binaries from $PREBUILT_DIR"
+        install -d -m 0755 "$BIN_DIR"
+        install -m 0755 "$PREBUILT_DIR/zerosnap-ui" "$BIN_DIR/zerosnap-ui"
+        if [ -x "$PREBUILT_DIR/zerosnap-bench" ]; then
+            install -m 0755 "$PREBUILT_DIR/zerosnap-bench" "$BIN_DIR/zerosnap-bench"
+        fi
+    else
+        log "building on the device"
+        make -C "$NATIVE_DIR" -j"$(nproc 2>/dev/null || echo 2)"
+        install -d -m 0755 "$BIN_DIR"
+        install -m 0755 "$NATIVE_DIR/zerosnap-ui" "$BIN_DIR/zerosnap-ui"
+        install -m 0755 "$NATIVE_DIR/zerosnap-bench" "$BIN_DIR/zerosnap-bench"
+    fi
 else
     bash "$NATIVE_DIR/build-arm.sh" --root "$ROOT"
 fi
@@ -184,7 +200,10 @@ fi
 mkdir -p "$LIB_DIR"
 YUV_SRC="$APP_DIR/backend/native/yuv420.c"
 if [ -f "$YUV_SRC" ]; then
-    if [ "$ROOT" = "/" ]; then
+    if [ "${ZEROSNAP_PREBUILT:-0}" = "1" ] && [ -f "$PREBUILT_DIR/libyuv420.so" ]; then
+        install -m 0755 "$PREBUILT_DIR/libyuv420.so" "$LIB_DIR/libyuv420.so"
+        log "installed prebuilt libyuv420.so"
+    elif [ "$ROOT" = "/" ]; then
         gcc -O3 -march=armv6 -mfpu=vfp -mfloat-abi=hard -shared -fPIC \
             -o "$LIB_DIR/libyuv420.so" "$YUV_SRC" && log "built libyuv420.so"
     elif command -v clang >/dev/null 2>&1 && command -v ld.lld >/dev/null 2>&1; then

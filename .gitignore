@@ -5,6 +5,9 @@ native/build/
 *.o
 *.so
 
+# Prebuilt ARMv6 binaries shipped for the FAT first-boot installer
+!deploy/prebuilt/libyuv420.so
+
 # Python
 __pycache__/
 *.py[cod]

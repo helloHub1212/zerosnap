@@ -116,29 +116,30 @@ sudo bash deploy/deploy.sh
 # sudo bash deploy/deploy.sh --disk /dev/sdX
 ```
 
-**Windows** (WSL2 + one Linux distro, installed once):
+**Windows** (native, no WSL, no ext4 access):
 
 ```powershell
-wsl --install -d Ubuntu
 git clone https://github.com/hellohub1212/zerosnap.git
 cd zerosnap
 powershell -ExecutionPolicy Bypass -File deploy\deploy.ps1
 ```
 
-The Windows launcher elevates itself, attaches the card to WSL2 with
-`wsl --mount` (Windows cannot read ext4), installs the build dependencies on
-first use, then runs the same Linux deployer. Both versions find the card,
-mount it, cross-compile, install, configure autologin and unmount safely.
+Windows cannot read the card's ext4 root partition, so the script only writes
+the FAT boot partition: it copies a deployment payload there and adds a
+one-shot `systemd.run` hook to `cmdline.txt`. **On the next boot the Pi installs
+ZeroSnap by itself (about 1–3 minutes), reboots, and starts the camera** — no
+interaction on the board. The install log is `zerosnap-firstboot.log` in the
+card's root.
 
-To flash the image in the same command, pass the image and the whole disk:
+Linux can use the same first-boot path (no clang, no ext4 mount):
 
 ```bash
-sudo bash deploy/deploy.sh --disk /dev/sdX --image raspios-bookworm-armhf.img.xz
+sudo bash deploy/deploy-fat.sh
 ```
 
-```powershell
-powershell -ExecutionPolicy Bypass -File deploy\deploy.ps1 -DiskNumber 2 -Image .\raspios-bookworm-armhf.img.xz
-```
+Flash the OS image with Raspberry Pi Imager as usual (available on Windows and
+Linux), then run the deploy command above. On Linux, `deploy.sh` also accepts
+`--image` to flash and deploy in one go.
 
 ### Option 2: install on the Pi
 
@@ -292,7 +293,7 @@ native/              C11 UI, zero third-party dependencies
   tools/gen_font.py    build-time text atlas generator
   tools/make_screenshots.py  README screenshots from the real UI
 install/             installer, systemd unit, launcher, panel overlay
-deploy/              one-command PC deployment (Linux shell + Windows PowerShell/WSL)
+deploy/              PC deployment: direct ext4 (Linux) or FAT first-boot (Win/Linux)
 docs/                architecture, tuning, screenshots
 ```
 

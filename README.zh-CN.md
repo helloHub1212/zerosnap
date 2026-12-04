@@ -107,28 +107,27 @@ sudo bash deploy/deploy.sh
 # sudo bash deploy/deploy.sh --disk /dev/sdX
 ```
 
-**Windows**（需要 WSL2 + 一个 Linux 发行版，装一次即可）：
+**Windows**（纯原生，不需要 WSL、不读写 ext4）：
 
 ```powershell
-wsl --install -d Ubuntu
 git clone https://github.com/hellohub1212/zerosnap.git
 cd zerosnap
 powershell -ExecutionPolicy Bypass -File deploy\deploy.ps1
 ```
 
-Windows 版会自动请求管理员权限（通过 `wsl --mount` 读取 ext4 分区），
-首次会调用 apt 在 WSL 里安装编译依赖。脚本会自动定位卡、挂载、交叉编译、
-写入项目、配置自动登录，最后安全卸载。
+Windows 读不了卡上的 ext4 根分区，所以脚本只写 FAT 启动分区：把部署包复制
+进去，并在 `cmdline.txt` 里加一个一次性的 `systemd.run` 钩子。**Pi 下次开机
+时会自动安装（约 1–3 分钟）、自动重启，然后进入相机**，全程不需要在板子上做
+任何操作。安装日志在卡根目录的 `zerosnap-firstboot.log`。
 
-想顺便烧录镜像，加上镜像路径并指定整张卡：
+Linux 也可以用同样的"首次开机自动安装"方式（不需要 clang，也不需要挂载 ext4）：
 
 ```bash
-sudo bash deploy/deploy.sh --disk /dev/sdX --image raspios-bookworm-armhf.img.xz
+sudo bash deploy/deploy-fat.sh
 ```
 
-```powershell
-powershell -ExecutionPolicy Bypass -File deploy\deploy.ps1 -DiskNumber 2 -Image .\raspios-bookworm-armhf.img.xz
-```
+烧录镜像仍然用 Raspberry Pi Imager（Windows/Linux 都有），烧好后再跑上面的
+部署命令。Linux 的 `deploy.sh` 还支持 `--image` 一步完成烧录 + 部署。
 
 ### 方式二：在 Pi 上安装
 
@@ -273,7 +272,7 @@ native/              C11 界面，零第三方依赖
   tools/gen_font.py    构建期字体图集生成器
   tools/make_screenshots.py  从真实界面生成 README 截图
 install/             安装脚本、systemd 单元、启动脚本、屏幕 overlay
-deploy/              电脑端一键部署（Linux shell + Windows PowerShell/WSL）
+deploy/              电脑端部署：Linux 直写 ext4，或 Windows/Linux 的 FAT 首次开机安装
 docs/                架构、调优、截图
 ```
 
