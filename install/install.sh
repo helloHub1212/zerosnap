@@ -163,6 +163,17 @@ do
     fi
 done
 
+# A freshly flashed image still runs the Raspberry Pi first-boot wizard on
+# boot: userconfig.service switches to its VT and getty@tty1 autologins as
+# rpi-first-boot-wizard.  With fbcon=map:1 both draw onto /dev/fb1, so the
+# camera and the "Welcome to Raspberry Pi" screen flicker on top of each
+# other.  ZeroSnap owns the panel; disable both.
+rm -rf "$ROOT/etc/systemd/system/getty@tty1.service.d"
+ln -sfn /dev/null "$ROOT/etc/systemd/system/getty@tty1.service"
+ln -sfn /dev/null "$ROOT/etc/systemd/system/userconfig.service"
+rm -f "$ROOT/etc/systemd/system/multi-user.target.wants/userconfig.service"
+log "disabled the first-boot wizard and tty1 autologin"
+
 # ---------------------------------------------------------------------------
 # 4. Panel overlay
 # ---------------------------------------------------------------------------
@@ -201,6 +212,17 @@ if [ -f "$CONFIG_TXT" ]; then
     log "panel overlay: $LINE"
 else
     log "warning: $CONFIG_TXT not found"
+fi
+
+# Plymouth draws its splash on the same framebuffer while the camera UI is
+# starting.  The camera is the boot screen, so turn the splash off.
+CMDLINE_TXT="$BOOT/cmdline.txt"
+if [ -f "$CMDLINE_TXT" ] && ! grep -q 'plymouth.enable=0' "$CMDLINE_TXT"; then
+    tmp="$CMDLINE_TXT.zerosnap"
+    { tr -d '\n' < "$CMDLINE_TXT"; printf ' plymouth.enable=0\n'; } > "$tmp"
+    cat "$tmp" > "$CMDLINE_TXT"
+    rm -f "$tmp"
+    log "cmdline: plymouth.enable=0"
 fi
 
 # ---------------------------------------------------------------------------
