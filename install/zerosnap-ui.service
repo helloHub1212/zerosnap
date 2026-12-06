@@ -29,4 +29,7 @@ StandardError=tty
 Environment=PYTHONUNBUFFERED=1
 
 [Install]
-WantedBy=multi-user.target
+# Pulled by sysinit.target, not multi-user.target: the daemon creates its
+# shared-memory segment first and waits for /boot/firmware and /dev/fb1
+# itself, so its multi-second Python import overlaps the rest of the boot.
+WantedBy=sysinit.target
