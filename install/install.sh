@@ -174,6 +174,18 @@ ln -sfn /dev/null "$ROOT/etc/systemd/system/userconfig.service"
 rm -f "$ROOT/etc/systemd/system/multi-user.target.wants/userconfig.service"
 log "disabled the first-boot wizard and tty1 autologin"
 
+# The desktop's XDG autostart would pop the "upgrade to labwc" prompt, the
+# first-run wizard and the default-password warning over the tiny panel.
+# exit-to-desktop.sh also writes per-user Hidden=true overrides (upgrade-safe);
+# renaming the system copies covers lxsession builds that ignore them.
+for name in labwc-prompt piwiz pprompt autotouch squeekboard xwayauth; do
+    f="$ROOT/etc/xdg/autostart/$name.desktop"
+    if [ -f "$f" ]; then
+        mv "$f" "$f.zerosnap-disabled"
+        log "disabled autostart: $name"
+    fi
+done
+
 # ---------------------------------------------------------------------------
 # 4. Panel overlay
 # ---------------------------------------------------------------------------
