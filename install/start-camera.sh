@@ -83,11 +83,10 @@ wait_for_fb() {
 # Compile the small C helpers on first run (I420->RGB, RGB888->RGB565).
 NATIVE_SRC="$APP_DIR/app/backend/native/yuv420.c"
 NATIVE_LIB=/opt/zerosnap/lib/libyuv420.so
-# The installer prebuilds this.  Only compile when it is actually missing.
-# Do NOT compare mtimes: the FAT boot partition can carry a source mtime that
-# is in the future relative to the Pi's RTC-less clock, so "-nt" fired on every
-# boot and gcc blocked the daemon for ~7 s on the single core.
-if [ -f "$NATIVE_SRC" ] && [ ! -f "$NATIVE_LIB" ]; then
+# The installer prebuilds this.  Only compile when it is missing or stale:
+# compiling at boot used to delay the daemon by 8 s, which is exactly how the
+# UI missed the shared-memory window.
+if [ -f "$NATIVE_SRC" ] && { [ ! -f "$NATIVE_LIB" ] || [ "$NATIVE_SRC" -nt "$NATIVE_LIB" ]; }; then
     if command -v gcc >/dev/null 2>&1; then
         log "编译颜色转换加速模块"
         mkdir -p /opt/zerosnap/lib 2>/dev/null || true

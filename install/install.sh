@@ -136,11 +136,10 @@ install -m 0644 "$SCRIPT_DIR/99-zerosnap-core.conf" \
 install -m 0644 "$SCRIPT_DIR/zerosnap-ui.service" "$UNIT_DIR/zerosnap-ui.service"
 install -m 0644 "$SCRIPT_DIR/zerosnap-desktop.service" \
         "$UNIT_DIR/zerosnap-desktop.service"
-install -d -m 0755 "$UNIT_DIR/sysinit.target.wants"
+install -d -m 0755 "$UNIT_DIR/multi-user.target.wants"
 ln -sfn /etc/systemd/system/zerosnap-ui.service \
-        "$UNIT_DIR/sysinit.target.wants/zerosnap-ui.service"
-rm -f "$UNIT_DIR/multi-user.target.wants/zerosnap-ui.service"
-log "enabled zerosnap-ui.service at sysinit.target (desktop helper is installed but not enabled)"
+        "$UNIT_DIR/multi-user.target.wants/zerosnap-ui.service"
+log "enabled zerosnap-ui.service (desktop helper is installed but not enabled)"
 
 mkdir -p "$ROOT/dev/shm"
 chmod 1777 "$ROOT/dev/shm" 2>/dev/null || true
@@ -312,17 +311,6 @@ fb_ili9340
 ads7846
 EOF
 log "modules-load: SPI panel/touch preloaded"
-
-# Start the libcamera pipeline with modules-load as well.  Left to udev, the
-# Unicam/sensor probe can take several seconds after the UI is already up,
-# during which the UI has no frames.
-cat > "$ROOT/etc/modules-load.d/zerosnap-camera.conf" <<'EOF'
-# ZeroSnap: bring the libcamera pipeline up before udev coldplug.
-i2c-bcm2835
-bcm2835-unicam
-ov5647
-EOF
-log "modules-load: camera pipeline preloaded"
 
 # The camera UI is a plain framebuffer app and starts long before any target,
 # so graphical.target's extra services no longer compete with the camera

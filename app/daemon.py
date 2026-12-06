@@ -163,13 +163,6 @@ class PreviewWorker(threading.Thread):
         # Give Picamera2 a few seconds to finish opening before touching the
         # FAT partition: on a full card the directory scan and JPEG decoding
         # would otherwise compete with sensor setup on the single core.
-        #
-        # This thread inherits the daemon's nice -10; drop it to the lowest
-        # priority so preview generation can never delay the live preview.
-        try:
-            os.nice(29)
-        except OSError:
-            pass
         if self.stop.wait(3.0):
             return
         logger.info("preview worker started")
