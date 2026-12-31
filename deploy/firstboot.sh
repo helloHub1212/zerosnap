@@ -30,6 +30,7 @@ remove_hook() {
         -e 's/[[:space:]]*systemd\.run=[^[:space:]]+//g' \
         -e 's/[[:space:]]*systemd\.run_(success|failure)_action=[^[:space:]]+//g' \
         -e 's/[[:space:]]*systemd\.unit=kernel-command-line\.target//g' \
+        -e 's/(^|[[:space:]])firstboot([[:space:]]|$)/\1 /g' \
         "$CMDLINE" \
         | tr -s ' ' | sed -E -e 's/^ //' -e 's/ $//' > "$tmp" || return 1
     awk 'NF { print; exit }' "$tmp" > "$tmp.one" || return 1

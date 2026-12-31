@@ -1,8 +1,9 @@
 """Media directory storage: file naming, fsync and listing.
 
-The media directory is the FAT32 boot partition on the Pi
-(``/boot/firmware/Camera``), so it can be slow, case-insensitive and it may be
-mounted read-only.  Every filesystem operation therefore has a best-effort
+The media directory is the FAT32 photo partition on the Pi, mounted at
+``/boot/firmware/Camera`` (on cards too small to split it falls back to the
+bootfs directory of the same name).  It can be slow, case-insensitive and may
+be mounted read-only.  Every filesystem operation therefore has a best-effort
 error path: the UI must never crash because a file could not be touched.
 
 This module never imports pygame or picamera2.

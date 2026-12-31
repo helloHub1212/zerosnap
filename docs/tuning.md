@@ -122,9 +122,17 @@ boot_delay=0
 
 and changes the `/boot/firmware` fstab entry to pass `0` with `flush,noatime`.
 The kernel has ext4, MMC, the BCM2835 SD controller and SCSI built in
-(`=y`), so no initramfs is needed to mount root. Unused `initramfs7*`,
-`initramfs8` and the stale `FSCK*.REC` files are removed (about 50 MB).
-The original `initramfs` is kept for rollback.
+(`=y`), so normal boots do not need an initramfs to mount root.
+
+The one-shot photo partition setup is the only time an initramfs is loaded:
+the installer rebuilds `/boot/firmware/initramfs` with a pre-mount hook that
+shrinks/grows `p2` offline and creates `p3`, temporarily sets `auto_initramfs=1`
+and adds `zerosnap.photo=1`. On that boot `zerosnap-photo-setup.service` formats
+`p3` if needed, migrates photos, writes fstab, clears the token and restores
+`auto_initramfs=0`, so all later boots skip the initramfs again. Unused
+`initramfs7*`, `initramfs8` and the stale `FSCK*.REC` files are removed
+(about 50 MB). `update-initramfs.conf` keeps `backup_initramfs=no`, so the
+stock `initramfs` file is replaced rather than kept as a `.bak`.
 
 `zerosnap-ui.service` starts with `DefaultDependencies=no` right after
 `systemd-remount-fs.service` instead of waiting for `basic.target`. The SPI
@@ -142,35 +150,68 @@ removed), so this does not bring back the old startup delay.
 ## Camera start-up
 
 The slow part is Python, not libcamera: importing `numpy` + `picamera2` takes
-10–15 s on ARMv6. Three things overlap or remove that cost:
+10–15 s on ARMv6. These changes overlap or remove that cost:
 
 1. The daemon publishes shared memory first, so the UI can link and draw
    "camera starting" while Python is still loading.
-2. `app/daemon.py` starts the import in a helper thread and waits for the
-   `/boot/firmware` mount in parallel. The helper calls `os.nice(10)` so it
-   does not starve udev on the single core — at the daemon's default `nice -10`
-   the camera kernel drivers were delayed by ~11 s.
-3. `install/patch-picamera2.py` replaces four module-level `import av`
+2. `install/start-camera.sh` runs the daemon with `python3 -S` and explicit
+   dist-packages paths, skipping `site`/`sitecustomize` (and apport's hook)
+   while keeping numpy, Pillow and picamera2 importable.
+3. `app/daemon.py` starts the expensive imports in a helper thread. The daemon
+   runs at `nice -10`; the helper calls `os.nice(19)` (effective nice 9) so it
+   does not starve udev on the single core.
+4. The photo/bootfs mount is waited for in a **background thread**, not before
+   camera start. A `DeferredStorage` facade lets the camera open and publish
+   live preview frames immediately; photo writes and gallery counts wait for
+   the real `Storage` to attach once the fstab mount target appears. Before
+   3 s nothing is logged, after that `waiting for ... to be mounted`; after
+   60 s it logs an error and keeps the camera running with photos disabled
+   until the mount appears.
+5. `install/patch-picamera2.py` replaces four module-level `import av`
    statements with a lazy proxy. Still photos never load PyAV/libav; video
    loads it on first use. Originals are kept as `*.zerosnap.bak`.
 
-**Do not call `Picamera2.global_camera_info()` before the camera drivers are
-ready.** libcamera's `CameraManager.singleton()` enumerates cameras once per
-process and caches the result. An early call freezes an empty camera list and
-the UI stays on "camera not started" forever. `Daemon.open()` waits for
-`/dev/media*` before the first enumeration; if enumeration still fails, the
-daemon exits so the supervisor restarts it with a fresh singleton.
+**Do not call `Picamera2.global_camera_info()` before the camera drivers and
+sensor are ready.** libcamera's `CameraManager.singleton()` enumerates cameras
+once per process and caches the result. `/dev/media0` and `/dev/media1`
+(Unicam/ISP) can exist several seconds before udev finishes loading the sensor
+driver; calling early freezes an empty camera list and the UI stays on "camera
+not started" forever (or costs a 20 s timeout and supervisor restart).
+
+`Daemon.open()` therefore waits for:
+
+- at least two `/dev/media[0-9]*` nodes;
+- a V4L2 subdevice under `/sys/class/video4linux` whose name is **not** a
+  platform subdevice (`unicam`, `isp`, `bcm2835`, `rpi`, `pisp`, `rpivid`,
+  `codec`, `drm`) and whose `/dev/<entry>` node exists — on a Pi Zero this is
+  the sensor, e.g. `ov5647 10-0036`.
+
+Only then is `global_camera_info()` called, once. If it returns an empty list
+or raises, the daemon exits with status 1 immediately; `start-camera.sh`'s
+supervisor restarts it after 2 s with a fresh libcamera singleton. It does not
+poll an empty camera list. If the device/sensor wait itself times out (60 s),
+a sysfs summary (`v4l=...; i2c_drivers=...`) is logged before the same restart.
 
 Timeline markers in `/var/log/zerosnap/app.log` (all times are uptime):
 
 ```
 daemon: modules loaded, initializing (uptime ...)
+daemon: creating shared memory
+daemon: shared memory ready (...)
 daemon: media partition ready (...)
+daemon: media storage ready (...)
+daemon: camera media devices and sensor ready (...)
 daemon: camera imports preloaded (...)
-daemon: camera media devices ready (...)
+daemon: creating camera service
+daemon: camera service created (...)
 libcamera sees 1 camera(s), first is ov5647
+daemon: camera service started (...)
 daemon: first preview published (...)
 ```
+
+On a slow mount the `media partition ready` / `media storage ready` lines
+appear later than the camera lines (or after `waiting for ... to be mounted`),
+without delaying the first preview.
 
 ## Switching to the desktop
 

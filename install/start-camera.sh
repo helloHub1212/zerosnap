@@ -112,7 +112,9 @@ if [ ! -x "$UI" ]; then
     exit 1
 fi
 
-export PYTHONPATH="$APP_DIR${PYTHONPATH:+:$PYTHONPATH}"
+# -S skips site/sitecustomize (apport's hook is useless here) and saves a bit
+# of interpreter startup; add the system dist-packages paths site would add.
+export PYTHONPATH="$APP_DIR:/usr/lib/python3/dist-packages:/usr/lib/python3.11/dist-packages${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONUNBUFFERED=1
 cd "$APP_DIR" || exit 1
 
@@ -127,9 +129,9 @@ daemon_supervisor() {
         # cuts several seconds off the time to the first frame.  `nice` needs
         # root; a development run simply falls back to normal priority.
         if [ "$(id -u)" -eq 0 ]; then
-            nice -n -10 python3 -m app.daemon >> "$LOG" 2>&1
+            nice -n -10 python3 -S -m app.daemon >> "$LOG" 2>&1
         else
-            python3 -m app.daemon >> "$LOG" 2>&1
+            python3 -S -m app.daemon >> "$LOG" 2>&1
         fi
         local rc=$?
         n=$((n + 1))

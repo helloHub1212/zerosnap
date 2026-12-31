@@ -6,24 +6,28 @@ Everything here is import-safe on a PC (no pygame / picamera2 imports).
 from __future__ import annotations
 
 import os
-from pathlib import Path
 
 # ---------------------------------------------------------------------------
 # Paths
 # ---------------------------------------------------------------------------
+# Plain strings (not pathlib.Path): the daemon imports this module before the
+# shared-memory segment exists, and pathlib costs measurable startup time on a
+# Pi Zero.
 
 #: Directory the user sees on Windows / Linux when the SD card is mounted.
-#: This is the FAT32 boot partition on the Pi.
+#: On the dedicated layout this is its own FAT32 photo partition.
 MEDIA_DIR = os.environ.get("CAMERA_MEDIA_DIR", "/boot/firmware/Camera")
 
 #: Thumbnails, logs and other regenerable data live on the ext4 rootfs.
-CACHE_DIR = Path(os.environ.get("CAMERA_CACHE_DIR", os.path.expanduser("~/.cache/zerosnap")))
+CACHE_DIR = os.environ.get(
+    "CAMERA_CACHE_DIR", os.path.join(os.path.expanduser("~"), ".cache", "zerosnap")
+)
 
-LOG_PATH = CACHE_DIR / "app.log"
-THUMB_DIR = CACHE_DIR / "thumbs"
+LOG_PATH = os.path.join(CACHE_DIR, "app.log")
+THUMB_DIR = os.path.join(CACHE_DIR, "thumbs")
 
 #: Installed application directory on the Pi.
-INSTALL_DIR = Path("/opt/zerosnap")
+INSTALL_DIR = "/opt/zerosnap"
 
 # ---------------------------------------------------------------------------
 # Display

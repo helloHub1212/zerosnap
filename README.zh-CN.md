@@ -66,8 +66,11 @@ X11 → 传统 framebuffer → `fbcp` → `vc_dispmanx_snapshot()` → SPI 屏�
 - **500 万像素拍照**（2592×1944，OV5647）；
 - **机内相册**：守护进程给每张照片预生成 320×240 RGB565 预览，
   界面不需要解码 JPEG，翻页是即时的；
-- **照片存在 FAT32 启动分区**（`/boot/firmware/Camera`），
-  插到 Windows / macOS 上直接就能拷走；
+- **照片存在独立的 FAT32 照片分区**（卷标 `zerosnap`，挂载在
+  `/boot/firmware/Camera`）。全新安装会把剩余空间按约 50/50 重新划分为系统
+  分区和照片分区，照片不再占满 512 MB 的启动分区；插到 Windows / macOS 上
+  直接读取 `zerosnap` 卷即可拷走。卡太小无法划分时仍回退到启动分区上的
+  `Camera` 目录；
 - **每次开机都校准触摸**：屏幕被旋转了 270°，而 ADS7846 上报的是面板原始轴，
   开机先点两下自动算出轴变换，再进取景框；保存的配置只在向导超时时兜底；
 - **不怕崩**：守护进程有监督循环，界面每秒重连共享内存；连续失败 3 次后
@@ -81,7 +84,7 @@ X11 → 传统 framebuffer → `fbcp` → `vc_dispmanx_snapshot()` → SPI 屏�
 | 树莓派 Zero v1.3 | ARMv6，512 MB。Zero W 同理，Zero 2 W 更快。 |
 | 2.4 寸 ILI9341 SPI 屏，320×240 | 常见的 "tft9341" 模块，带 ADS7846 电阻触摸。 |
 | OV5647 摄像头 | 其他 libcamera 支持的传感器应该也能用。 |
-| microSD，8 GB 以上 | 照片放在启动分区。 |
+| microSD，建议 16 GB 以上 | 照片放在独立 FAT32 分区；部分 8 GB 卡会因空间不足保留启动分区回退布局。 |
 
 安装脚本自带 `tft9341` 设备树 overlay（来自 LCD-show），并向 `config.txt`
 写入 `speed=32000000,fps=60,txbuflen=65536`。
@@ -96,16 +99,21 @@ LXDE / LightDM / lxpanel / pcmanfm。
 
 不用在 Pi 上接显示器或键盘，整张卡在电脑上完成部署。
 
-**Linux**（需要 `clang` + `lld` + `rsync` + `python3`）：
+**Linux**（需要 `clang` + `lld` + `rsync` + `python3` + `e2fsprogs` + `util-linux` + `dosfstools`）：
 
 ```bash
-sudo apt install -y clang lld rsync python3
+sudo apt install -y clang lld rsync python3 e2fsprogs util-linux dosfstools
 git clone https://github.com/hellohub1212/zerosnap.git
 cd zerosnap
 sudo bash deploy/deploy.sh
 # 卡不止一张时手动指定整张卡：
 # sudo bash deploy/deploy.sh --disk /dev/sdX
 ```
+
+全新卡在 Linux 上会先卸载整张卡，离线缩容/扩容 `rootfs` 并创建 50/50 的
+照片分区 `p3`（卷标 `zerosnap`），再挂载部署；拔卡即可用。已有的 `p3` 和
+照片会保留，不会重新分区。电脑上缺少 `dosfstools` 时只创建空的 `p3`，由 Pi
+首次开机格式化和迁移。
 
 **Windows**（纯原生，不需要 WSL、不读写 ext4）：
 
@@ -117,8 +125,12 @@ powershell -ExecutionPolicy Bypass -File deploy\deploy.ps1
 
 Windows 读不了卡上的 ext4 根分区，所以脚本只写 FAT 启动分区：把部署包复制
 进去，并在 `cmdline.txt` 里加一个一次性的 `systemd.run` 钩子。**Pi 下次开机
-时会自动安装（约 1–3 分钟）、自动重启，然后进入相机**，全程不需要在板子上做
-任何操作。安装日志在卡根目录的 `zerosnap-firstboot.log`。
+时会自动安装（约 1–3 分钟）并重启；第二次开机由一次性 initramfs 钩子在挂载
+根分区前离线调整 `rootfs`、创建 FAT32 照片分区，再校验并迁移照片，然后进入
+相机**，全程不需要在板子上做任何操作。安装日志在卡根目录的
+`zerosnap-firstboot.log`，分区/迁移结果在 `zerosnap-photo.status` 和
+`zerosnap-photo-setup.log`。卡空间不足或 initramfs 无法准备时，照片会留在
+启动分区，系统仍能正常启动。
 
 Linux 也可以用同样的"首次开机自动安装"方式（不需要 clang，也不需要挂载 ext4）：
 
@@ -137,7 +149,8 @@ sudo bash deploy/deploy-fat.sh
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential git python3-picamera2 python3-numpy python3-pil
+sudo apt install -y build-essential git python3-picamera2 python3-numpy python3-pil \
+    e2fsprogs dosfstools initramfs-tools parted util-linux
 
 git clone https://github.com/hellohub1212/zerosnap.git
 cd zerosnap
@@ -151,7 +164,13 @@ sudo reboot
 2. 安装 `zerosnap-ui.service` 并占用 tty1，停用 LightDM / fbcp；
 3. 写入屏幕 overlay 和刷新参数；
 4. 预编译 `libyuv420.so`，保证开机不需要调用编译器；
-5. 创建 `/boot/firmware/Camera` 和 `.preview` 缓存目录；
+5. 配置独立照片分区：新卡会安装一次性 initramfs 钩子、写入
+   `zerosnap.photo=1`、设置 `auto_initramfs=1` 并重启；下次开机在挂载根分区前
+   离线调整 `rootfs` 并创建 FAT32 分区 `p3`（卷标 `zerosnap`），随后
+   `zerosnap-photo-setup.service` 校验并把原 `/boot/firmware/Camera`（含
+   `.preview`）照片迁到 p3，挂载到同一路径、写入 `/etc/fstab`、清除一次性
+   token 并恢复 `auto_initramfs=0`。如果卡空间不足或 initramfs 无法
+   构建/校验，照片留在启动分区，系统仍正常启动；
 6. 把 Xorg 指到 `/dev/fb1`，并把 LightDM 的自动登录会话设成
    `zerosnap-desktop`（不是原版 `LXDE-pi-x`）。
 
@@ -179,7 +198,9 @@ sudo bash install/install.sh --root /mnt/card --boot /mnt/cardboot
 ```
 
 PC 上装了 `clang` + `lld` 就能直接交叉编译，不需要模拟器；没有它们时会自动
-退回到 `qemu-user-static` + 卡上的 gcc。
+退回到 `qemu-user-static` + 卡上的 gcc。手动 `install.sh --root` 默认保留
+启动分区的照片目录；如果要使用已经创建好的 `p3`，加
+`--photo-dev /dev/sdX3`。`deploy/deploy.sh` 会自动完成离线分区并传入该参数。
 
 ## 触摸校准
 
@@ -236,9 +257,10 @@ invert_y=1
 | 整帧 SPI 传输 | 39 ms（理论上限 25.4 fps） |
 
 启动速度也做过专项优化：固件阶段从 15–29 秒（会因 FAT 修复而波动）降到约
-10 秒，取景器服务从 27–41 秒提前到约 12 秒。Python 导入与媒体分区挂载并行，
-PyAV 改为按需加载，LightDM 也不再为 SPI 屏根本不存在的 DRM 设备等 90 秒。
-细节和日志时间点见 [`docs/tuning.md`](docs/tuning.md)。
+10 秒，取景器服务从 27–41 秒提前到约 12 秒。Python 导入与相机驱动等待并行，
+照片分区在后台等待挂载、不会阻塞相机启动，PyAV 改为按需加载，LightDM 也
+不再为 SPI 屏根本不存在的 DRM 设备等 90 秒。细节和日志时间点见
+[`docs/tuning.md`](docs/tuning.md)。
 
 瓶颈在面板。可以直接用 `zerosnap-bench` 测：
 
@@ -272,7 +294,7 @@ native/              C11 界面，零第三方依赖
   tools/gen_font.py    构建期字体图集生成器
   tools/make_screenshots.py  从真实界面生成 README 截图
 install/             安装脚本、systemd 单元、启动脚本、屏幕 overlay
-deploy/              电脑端部署：Linux 直写 ext4，或 Windows/Linux 的 FAT 首次开机安装
+deploy/              电脑端部署：Linux 离线分区并直写 ext4，或 Windows/Linux 的 FAT 首次开机安装
 docs/                架构、调优、截图
 ```
 

@@ -1,0 +1,21 @@
+[Unit]
+Description=ZeroSnap photo partition setup (one-shot first boot)
+# Only runs on the boot after installation: install.sh adds the one-shot
+# kernel token zerosnap.photo=1 and photo-setup.sh removes it when finished.
+ConditionKernelCommandLine=zerosnap.photo=1
+# Start in parallel with zerosnap-ui.service rather than waiting for
+# local-fs.target: on normal boots (no token) the condition skips it in
+# microseconds and must not delay the camera; on the one-shot boot the script
+# itself waits until /boot/firmware is mounted.
+DefaultDependencies=no
+After=systemd-remount-fs.service
+Before=zerosnap-ui.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/zerosnap/photo-setup.sh
+TimeoutStartSec=900
+
+[Install]
+WantedBy=multi-user.target

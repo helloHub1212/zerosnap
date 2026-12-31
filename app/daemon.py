@@ -16,31 +16,30 @@ file IO) still happens inside :class:`Picamera2Service`'s worker thread.
 
 from __future__ import annotations
 
-import ctypes
+# Keep the module-level imports as small as possible: this file is imported
+# before the shared-memory segment is created, and on a Pi Zero every
+# additional stdlib module costs tenths of a second of boot time.  Heavy
+# dependencies (Storage, numpy, picamera2) are imported in background threads
+# or on first use.
 import logging
 import os
 import signal
 import sys
 import threading
 import time
-from pathlib import Path
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    import numpy as np
 
 from . import config
-from .media.storage import Storage
 
 try:  # installed next to this module by install-camera.sh
     from .camera_shm import CameraShm
 except ImportError:  # source checkout or /opt/zerosnap/native
+    _here = os.path.dirname(os.path.abspath(__file__))
     for candidate in (
-        Path(__file__).resolve().parents[2] / "native",
-        Path("/opt/zerosnap/native/python"),
+        os.path.join(os.path.dirname(os.path.dirname(_here)), "native"),
+        "/opt/zerosnap/native/python",
     ):
-        if (candidate / "camera_shm.py").is_file():
-            sys.path.insert(0, str(candidate))
+        if os.path.isfile(os.path.join(candidate, "camera_shm.py")):
+            sys.path.insert(0, candidate)
             break
     from camera_shm import CameraShm  # type: ignore[no-redef]
 
@@ -68,6 +67,8 @@ def _rgb565_function() -> object | None:
     if _RGB565_TRIED:
         return _RGB565
     _RGB565_TRIED = True
+    import ctypes
+
     for path in (
         os.path.join(os.path.expanduser("~"), ".cache", "camera", "libyuv420.so"),
         "/opt/zerosnap/lib/libyuv420.so",
@@ -104,6 +105,62 @@ def to_rgb565(rgb: np.ndarray) -> bytes:
     return packed.astype("<u2").tobytes()
 
 
+class DeferredStorage:
+    """Storage facade that becomes usable once the media partition is mounted.
+
+    The camera daemon starts before local-fs.target.  Waiting for the FAT
+    partition before even asking libcamera for a camera delays the first
+    preview by several seconds on a Pi Zero, so the mount is waited for in a
+    background thread instead.  The camera worker can run and publish preview
+    frames immediately; only media operations (photos, gallery counts) wait
+    for the real Storage object.
+    """
+
+    def __init__(self, media_dir: str, timeout: float = 15.0) -> None:
+        self.media_dir = os.path.abspath(os.path.expanduser(media_dir))
+        self._timeout = timeout
+        self._ready = threading.Event()
+        self._lock = threading.Lock()
+        self._storage: object | None = None
+
+    def attach(self, storage: object) -> None:
+        with self._lock:
+            self._storage = storage
+        self._ready.set()
+
+    def is_ready(self) -> bool:
+        return self._ready.is_set()
+
+    def _require(self) -> object:
+        if not self._ready.is_set():
+            self._ready.wait(self._timeout)
+        storage = self._storage
+        if storage is None:
+            raise OSError(f"media directory {self.media_dir} is not mounted yet")
+        return storage
+
+    def next_photo_path(self) -> str:
+        return self._require().next_photo_path()  # type: ignore[attr-defined]
+
+    def next_video_path(self) -> str:
+        return self._require().next_video_path()  # type: ignore[attr-defined]
+
+    def free_bytes(self) -> int:
+        storage = self._storage
+        if storage is None:
+            return 0
+        return storage.free_bytes()  # type: ignore[attr-defined]
+
+    def fsync_file(self, path: str) -> None:
+        self._require().fsync_file(path)  # type: ignore[attr-defined]
+
+    def list_media(self) -> list[object]:
+        storage = self._storage
+        if storage is None:
+            return []
+        return storage.list_media()  # type: ignore[attr-defined]
+
+
 class PreviewWorker(threading.Thread):
     """Generate the 320x240 RGB565 previews the C gallery reads.
 
@@ -113,15 +170,19 @@ class PreviewWorker(threading.Thread):
     has exactly one core to share.
     """
 
-    def __init__(self, service: object, media_dir: str, preview_dir: str,
+    def __init__(self, service: object, storage: object, preview_dir: str,
                  stop: threading.Event) -> None:
         super().__init__(daemon=True, name="preview-worker")
         self.service = service
-        self.media_dir = media_dir
+        self.storage = storage
+        self.media_dir = getattr(storage, "media_dir", "")
         self.preview_dir = preview_dir
         self.stop = stop
 
     def _pending(self) -> list[str]:
+        is_ready = getattr(self.storage, "is_ready", None)
+        if is_ready is not None and not is_ready():
+            return []
         try:
             entries = [
                 e for e in os.scandir(self.media_dir)
@@ -208,11 +269,12 @@ class PreviewWorker(threading.Thread):
 
 class Daemon:
     def __init__(self) -> None:
-        # The Storage object is created in open(): the unit now starts before
-        # /boot/firmware (the FAT media partition) is mounted, and creating the
-        # media directory too early would put it on the root filesystem where
-        # the later mount hides it.
-        self.storage: Storage | None = None
+        # DeferredStorage is attached to the real Storage object in a
+        # background thread once the photo/bootfs partition is mounted: the
+        # unit starts before local-fs.target, and creating the media directory
+        # too early would put it on the root filesystem where the later mount
+        # hides it.
+        self.storage: DeferredStorage | None = None
         # Building the service imports numpy and picamera2 (and its libcamera
         # bindings), which is the single slowest part of a cold start on a Pi
         # Zero.  open() creates the shared-memory segment *before* doing that,
@@ -234,24 +296,23 @@ class Daemon:
         self._first_frame_logged = False
         self._preview_stop = threading.Event()
         self._preview_worker: PreviewWorker | None = None
+        self._media_stop = threading.Event()
+        self._media_thread: threading.Thread | None = None
 
     # -- setup ---------------------------------------------------------
 
     @staticmethod
     def _preload_imports() -> None:
-        """Warm the expensive imports while the media partition mounts.
+        """Warm the expensive imports in a low-priority helper thread.
 
-        This runs in a helper thread started by :meth:`open`; the main thread
-        waits for /boot/firmware in parallel, so the two costs overlap instead
-        of adding up.
+        This runs in parallel with the wait for the camera kernel drivers and
+        with the media mount.  The main daemon runs at nice -10 (set by
+        start-camera.sh); this thread is dropped to nice 9 so udev can finish
+        probing the camera drivers and the UI stays responsive on the single
+        core.  It still gets the CPU whenever boot is waiting on IO.
         """
-        # The main daemon runs at nice -10 (set by start-camera.sh) so the UI
-        # stays responsive.  This thread does the multi-second Python import;
-        # at the same priority it starves udev on the single-core Pi Zero and
-        # delays the camera kernel drivers by ~11 s.  Give the CPU back so
-        # /dev/media* appears on time.
         try:
-            os.nice(10)
+            os.nice(19)
         except OSError:
             pass
         started = time.monotonic()
@@ -268,8 +329,8 @@ class Daemon:
             logger.info("daemon: camera import preload failed", exc_info=True)
 
     @staticmethod
-    def _media_mount_expected(parent: str) -> bool:
-        """True when fstab lists ``parent`` as its own filesystem."""
+    def _fstab_mount_points() -> set[str]:
+        mounts: set[str] = set()
         try:
             with open("/etc/fstab", "r", encoding="utf-8", errors="replace") as fh:
                 for line in fh:
@@ -277,46 +338,81 @@ class Daemon:
                     if not line or line.startswith("#"):
                         continue
                     fields = line.split()
-                    if len(fields) >= 2 and fields[1] == parent:
-                        return True
+                    if len(fields) >= 2:
+                        mounts.add(os.path.normpath(fields[1]))
         except OSError:
             pass
-        return False
+        return mounts
 
     @classmethod
-    def _wait_for_media_mount(cls, timeout: float = 60.0) -> None:
-        """Wait until the FAT media partition is mounted.
+    def _media_mount_target(cls) -> str | None:
+        """Mount point the media directory depends on, or None for rootfs.
 
-        ``zerosnap-ui.service`` starts before ``local-fs.target`` so the Python
-        import overlaps the rest of the boot.  On a Pi Zero udev needs a few
-        seconds to publish the SD partition, so the media directory must not be
-        created before its mount point exists.
+        On the dedicated layout fstab mounts the photo partition directly at
+        ``MEDIA_DIR``.  On the old layout ``MEDIA_DIR`` is a directory on the
+        bootfs partition mounted at its parent.  If neither is listed the
+        media directory lives on the root filesystem and is ready at once.
         """
-        parent = os.path.dirname(os.path.abspath(config.MEDIA_DIR))
-        if not cls._media_mount_expected(parent):
-            return  # media dir lives on the root filesystem
+        media = os.path.normpath(os.path.abspath(config.MEDIA_DIR))
+        parent = os.path.dirname(media)
+        mounts = cls._fstab_mount_points()
+        if media in mounts:
+            return media
+        if parent in mounts:
+            return parent
+        return None
+
+    def _prepare_media(self) -> None:
+        """Wait for the media mount in the background, then create Storage.
+
+        The camera does not need the FAT filesystem to open or to publish live
+        preview frames, so this must never block camera start-up.  Only the
+        real Storage object (photos, gallery counts) waits for the mount.
+        """
         started = time.monotonic()
-        while time.monotonic() - started < timeout:
+        target = self._media_mount_target()
+        announced = False
+        warned = False
+        while not self._media_stop.is_set():
             try:
-                if os.path.ismount(parent):
-                    logger.info(
-                        "daemon: media partition ready (%.1f s)",
-                        time.monotonic() - started,
-                    )
-                    return
+                if target is None or os.path.ismount(target):
+                    break
             except OSError:
                 pass
-            time.sleep(0.05)
-        logger.error(
-            "daemon: %s is still not mounted after %.0f s; "
-            "photos may be written to the root filesystem",
-            parent,
-            timeout,
-        )
+            elapsed = time.monotonic() - started
+            if not announced and elapsed > 3.0:
+                logger.info("daemon: waiting for %s to be mounted", target)
+                announced = True
+            if not warned and elapsed > 60.0:
+                logger.error(
+                    "daemon: %s is still not mounted after 60 s; "
+                    "photos are disabled until it appears",
+                    target,
+                )
+                warned = True
+            self._media_stop.wait(0.05)
+        if self._media_stop.is_set():
+            return
+        elapsed = time.monotonic() - started
+        logger.info("daemon: media partition ready (%.1f s)", elapsed)
+        try:
+            from .media.storage import Storage
+
+            storage = Storage(self.storage.media_dir)
+            try:
+                os.makedirs(self.preview_dir, exist_ok=True)
+            except OSError:
+                logger.warning("cannot create preview directory %s",
+                               self.preview_dir, exc_info=True)
+            self.storage.attach(storage)
+            logger.info("daemon: media storage ready (%.1f s)",
+                        time.monotonic() - started)
+        except Exception:
+            logger.exception("daemon: cannot initialise media storage")
 
     @staticmethod
     def _camera_devices_ready() -> bool:
-        """Cheap check that libcamera's media drivers have probed.
+        """Cheap check that libcamera's Unicam/ISP media devices exist.
 
         ``Picamera2._cm`` wraps ``libcamera.CameraManager.singleton()``, which
         enumerates cameras **once** for the whole process.  Calling
@@ -333,61 +429,138 @@ class Daemon:
         # rpi/vc4 needs both the Unicam and the ISP media devices.
         return len(media) >= 2
 
+    _PLATFORM_V4L_HINTS = (
+        "unicam", "isp", "bcm2835", "rpi", "pisp", "rpivid", "codec", "drm",
+    )
+
+    @classmethod
+    def _camera_sensor_ready(cls) -> bool:
+        """True once the camera sensor driver registered its V4L2 subdev.
+
+        The stock boot shows /dev/media0 and /dev/media1 several seconds before
+        udev has loaded the sensor driver (ov5647 on a Pi Zero).  Enumerating
+        libcamera in that window sees no camera, and because the camera manager
+        is a process-wide singleton that empty list is cached forever, costing
+        a full 20 s timeout and a restart.  The sensor subdevice appears under
+        /sys/class/video4linux (e.g. ``ov5647 1-0036``) and its /dev node is
+        created by udev; waiting for that is a cheap, read-only check.
+        """
+        try:
+            entries = os.listdir("/sys/class/video4linux")
+        except OSError:
+            return False
+        for entry in entries:
+            try:
+                with open(
+                    f"/sys/class/video4linux/{entry}/name",
+                    "r", encoding="utf-8", errors="replace",
+                ) as fh:
+                    name = fh.read().strip()
+            except OSError:
+                continue
+            if not name:
+                continue
+            lowered = name.lower()
+            if any(hint in lowered for hint in cls._PLATFORM_V4L_HINTS):
+                continue
+            if os.path.exists(os.path.join("/dev", entry)):
+                return True
+        return False
+
+    @classmethod
+    def _camera_sysfs_summary(cls) -> str:
+        """Read-only snapshot logged when camera startup times out."""
+        v4l: list[str] = []
+        try:
+            for entry in os.listdir("/sys/class/video4linux"):
+                try:
+                    with open(
+                        f"/sys/class/video4linux/{entry}/name",
+                        "r", encoding="utf-8", errors="replace",
+                    ) as fh:
+                        v4l.append(f"{entry}={fh.read().strip()}")
+                except OSError:
+                    pass
+        except OSError:
+            pass
+        i2c: set[str] = set()
+        try:
+            for entry in os.listdir("/sys/bus/i2c/devices"):
+                link = f"/sys/bus/i2c/devices/{entry}/driver"
+                try:
+                    i2c.add(os.path.basename(os.readlink(link).rstrip("/")))
+                except OSError:
+                    pass
+        except OSError:
+            pass
+        return f"v4l={v4l or '-'}; i2c_drivers={sorted(i2c) or '-'}"
+
     @classmethod
     def _wait_for_camera_devices(cls, timeout: float = 60.0) -> bool:
         started = time.monotonic()
         announced = False
+        media_announced = False
+        media_ready = False
+        sensor_ready = False
         while time.monotonic() - started < timeout:
-            if cls._camera_devices_ready():
-                # Let udev finish creating the subdev nodes before the first
-                # (process-wide cached) libcamera enumeration.
-                time.sleep(0.3)
-                logger.info("daemon: camera media devices ready (%.1f s)",
-                            time.monotonic() - started)
-                return True
-            if not announced and time.monotonic() - started > 3.0:
+            media_ready = cls._camera_devices_ready()
+            if media_ready:
+                sensor_ready = cls._camera_sensor_ready()
+                if sensor_ready:
+                    # Let udev finish any remaining device-node creation before
+                    # the first (process-wide cached) libcamera enumeration.
+                    time.sleep(0.1)
+                    logger.info(
+                        "daemon: camera media devices and sensor ready (%.1f s)",
+                        time.monotonic() - started,
+                    )
+                    return True
+                if not media_announced:
+                    logger.info(
+                        "daemon: camera media devices ready; waiting for the "
+                        "sensor driver (%.1f s)",
+                        time.monotonic() - started,
+                    )
+                    media_announced = True
+            elif not announced and time.monotonic() - started > 3.0:
                 logger.info("waiting for the camera kernel drivers "
-                            "(/dev/media0, /dev/media1)")
+                            "(/dev/media0, /dev/media1, sensor)")
                 announced = True
             time.sleep(0.1)
-        logger.error("camera kernel drivers did not appear within %.0f s", timeout)
+        logger.error(
+            "camera kernel drivers/sensor not ready within %.0f s "
+            "(media=%s sensor=%s; %s)",
+            timeout, media_ready, sensor_ready, cls._camera_sysfs_summary(),
+        )
         return False
 
     @staticmethod
     def _wait_for_camera(timeout: float | None = None) -> bool:
-        """Wait until libcamera can actually enumerate the sensor.
+        """Enumerate libcamera once, after the sensor driver is ready.
 
-        Must only be called after :meth:`_wait_for_camera_devices` succeeded:
-        the first call caches the camera list for the lifetime of the process.
+        Must only be called after :meth:`_wait_for_camera_devices` succeeded.
+        ``Picamera2.global_camera_info()`` caches the result for the lifetime
+        of the process, so polling it after an empty result only burns time.
+        Fail immediately and let start-camera.sh's supervisor restart a fresh
+        process instead.
         """
-        if timeout is None:
-            try:
-                timeout = float(os.environ.get("CAMERA_WAIT_TIMEOUT", "20"))
-            except ValueError:
-                timeout = 20.0
-        deadline = time.monotonic() + timeout
-        announced = False
-        while time.monotonic() < deadline:
-            try:
-                from picamera2 import Picamera2
+        try:
+            from picamera2 import Picamera2
 
-                info = Picamera2.global_camera_info()
-                if info:
-                    logger.info(
-                        "libcamera sees %d camera(s), first is %s",
-                        len(info), info[0].get("Model", "unknown"),
-                    )
-                    # No settle sleep here: Picamera2() is opened on the worker
-                    # thread immediately and retries internally if the sensor
-                    # needs another moment.
-                    return True
-            except Exception:
-                pass
-            if not announced and time.monotonic() > deadline - timeout + 3.0:
-                logger.info("waiting for libcamera to enumerate a camera")
-                announced = True
-            time.sleep(0.15)
-        logger.error("libcamera found no camera within %.0f s", timeout)
+            info = Picamera2.global_camera_info()
+        except Exception:
+            logger.exception("libcamera camera enumeration failed")
+            return False
+        if info:
+            logger.info(
+                "libcamera sees %d camera(s), first is %s",
+                len(info), info[0].get("Model", "unknown"),
+            )
+            return True
+        logger.error(
+            "libcamera enumerated no camera although the sensor driver is "
+            "ready; supervisor will restart the daemon"
+        )
         return False
 
     def open(self) -> None:
@@ -407,30 +580,27 @@ class Daemon:
             last_photo="", last_video="", status_text="",
         )
 
-        # Start the multi-second import now and wait for the media partition in
-        # parallel.  The unit starts before local-fs.target, so at this point
-        # /boot/firmware may not be mounted yet.
+        # The media partition is waited for in a background thread so the
+        # camera can open and publish preview frames even if /boot/firmware or
+        # the photo partition mounts a few seconds later.  The import preload
+        # and the camera-driver wait run in parallel as well.
+        self.storage = DeferredStorage(config.MEDIA_DIR)
+        self.preview_dir = os.path.join(self.storage.media_dir, ".preview")
+        self._media_thread = threading.Thread(
+            target=self._prepare_media, name="media-mount", daemon=True
+        )
+        self._media_thread.start()
         preload = threading.Thread(
             target=self._preload_imports, name="import-preload", daemon=True
         )
         preload.start()
-        self._wait_for_media_mount()
-        # CRITICAL: do not touch libcamera until the kernel camera drivers have
-        # created their media devices.  CameraManager.singleton() enumerates
-        # once per process; an early call leaves the daemon with an empty
-        # camera list forever.  This check is just a directory listing, so the
-        # import in the helper thread keeps overlapping the wait for free.
+        # CRITICAL: do not touch libcamera until the kernel camera drivers and
+        # sensor subdev are ready.  CameraManager.singleton() enumerates once
+        # per process; an early call caches an empty camera list forever.  The
+        # checks are sysfs/dev listings, so the import helper overlaps them.
         if not config.MOCK and not self._wait_for_camera_devices():
-            raise RuntimeError("camera kernel drivers never appeared")
+            raise RuntimeError("camera kernel drivers/sensor never appeared")
         preload.join()
-
-        self.storage = Storage()
-        self.preview_dir = os.path.join(self.storage.media_dir, ".preview")
-        try:
-            os.makedirs(self.preview_dir, exist_ok=True)
-        except OSError:
-            logger.warning("cannot create preview directory %s", self.preview_dir,
-                           exc_info=True)
 
         logger.info("daemon: creating camera service")
         # Importing the backend pulls in numpy and picamera2.  Do it only
@@ -441,18 +611,18 @@ class Daemon:
         logger.info("daemon: camera service created (%.1f s, uptime %.1f s)",
                     time.monotonic() - self._started_at, time.monotonic())
         # CAMERA_MOCK is used by the host tests; there is no libcamera sensor to
-        # wait for, and the 20 s poll would only slow the test down.
+        # wait for.
         if not config.MOCK and not self._wait_for_camera():
-            # The first global_camera_info() call may already have cached an
-            # empty camera list.  A fresh process is the only reliable reset;
-            # start-camera.sh's supervisor restarts us after this failure.
+            # The first global_camera_info() call caches an empty camera list.
+            # A fresh process is the only reliable reset; start-camera.sh's
+            # supervisor restarts us after this failure.
             raise RuntimeError("libcamera cannot see the camera")
         logger.info("daemon: starting camera service")
         self.service.start()
         logger.info("daemon: camera service started (%.1f s, uptime %.1f s)",
                     time.monotonic() - self._started_at, time.monotonic())
         self._preview_worker = PreviewWorker(
-            self.service, self.storage.media_dir, self.preview_dir,
+            self.service, self.storage, self.preview_dir,
             self._preview_stop,
         )
         self._preview_worker.start()
@@ -460,7 +630,10 @@ class Daemon:
 
     def close(self) -> None:
         logger.info("daemon stopping")
+        self._media_stop.set()
         self._preview_stop.set()
+        if self._media_thread is not None:
+            self._media_thread.join(timeout=0.5)
         if self._preview_worker is not None:
             self._preview_worker.join(timeout=3.0)
         if self.service is not None:
@@ -483,6 +656,9 @@ class Daemon:
         if now - self._counts_at < 2.0:
             return self._counts
         if self.storage is None:
+            return self._counts
+        is_ready = getattr(self.storage, "is_ready", None)
+        if is_ready is not None and not is_ready():
             return self._counts
         photos = 0
         try:
@@ -624,14 +800,18 @@ class Daemon:
 
 
 def main() -> int:
-    cache_dir = Path(getattr(config, "CACHE_DIR", os.path.expanduser("~/.cache/zerosnap")))
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    log_path = os.environ.get("CAMERA_LOG_PATH") or str(cache_dir / "app.log")
+    cache_dir = os.fspath(
+        getattr(config, "CACHE_DIR", os.path.join(os.path.expanduser("~"), ".cache", "zerosnap"))
+    )
+    os.makedirs(cache_dir, exist_ok=True)
+    log_path = os.environ.get("CAMERA_LOG_PATH") or os.path.join(cache_dir, "app.log")
     try:
-        Path(log_path).parent.mkdir(parents=True, exist_ok=True)
+        parent = os.path.dirname(log_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         handler = logging.FileHandler(log_path)
     except OSError:
-        handler = logging.FileHandler(cache_dir / "app.log")
+        handler = logging.FileHandler(os.path.join(cache_dir, "app.log"))
     # On the Pi stdout already points at the same file, so adding a
     # StreamHandler would write every line twice (and it did, historically).
     handlers: list[logging.Handler] = [handler]
