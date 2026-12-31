@@ -15,7 +15,7 @@ import os
 # Pi Zero.
 
 #: Directory the user sees on Windows / Linux when the SD card is mounted.
-#: On the dedicated layout this is its own FAT32 photo partition.
+#: This is the FAT32 boot partition on the Pi.
 MEDIA_DIR = os.environ.get("CAMERA_MEDIA_DIR", "/boot/firmware/Camera")
 
 #: Thumbnails, logs and other regenerable data live on the ext4 rootfs.

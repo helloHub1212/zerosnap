@@ -270,7 +270,7 @@ class PreviewWorker(threading.Thread):
 class Daemon:
     def __init__(self) -> None:
         # DeferredStorage is attached to the real Storage object in a
-        # background thread once the photo/bootfs partition is mounted: the
+        # background thread once the media/bootfs partition is mounted: the
         # unit starts before local-fs.target, and creating the media directory
         # too early would put it on the root filesystem where the later mount
         # hides it.
@@ -348,9 +348,9 @@ class Daemon:
     def _media_mount_target(cls) -> str | None:
         """Mount point the media directory depends on, or None for rootfs.
 
-        On the dedicated layout fstab mounts the photo partition directly at
-        ``MEDIA_DIR``.  On the old layout ``MEDIA_DIR`` is a directory on the
-        bootfs partition mounted at its parent.  If neither is listed the
+        Normally ``MEDIA_DIR`` is a directory on the bootfs partition mounted
+        at its parent (``/boot/firmware``).  If fstab lists ``MEDIA_DIR`` itself
+        as a mount point, wait for that instead.  If neither is listed the
         media directory lives on the root filesystem and is ready at once.
         """
         media = os.path.normpath(os.path.abspath(config.MEDIA_DIR))
@@ -581,9 +581,9 @@ class Daemon:
         )
 
         # The media partition is waited for in a background thread so the
-        # camera can open and publish preview frames even if /boot/firmware or
-        # the photo partition mounts a few seconds later.  The import preload
-        # and the camera-driver wait run in parallel as well.
+        # camera can open and publish preview frames even if /boot/firmware
+        # mounts a few seconds later.  The import preload and the
+        # camera-driver wait run in parallel as well.
         self.storage = DeferredStorage(config.MEDIA_DIR)
         self.preview_dir = os.path.join(self.storage.media_dir, ".preview")
         self._media_thread = threading.Thread(

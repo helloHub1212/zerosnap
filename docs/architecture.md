@@ -69,27 +69,6 @@ the Pi's single core this is sufficient without a portable fence.
   boot; the saved transform is loaded first so it remains usable if the wizard
   times out.
 
-## Photo storage
-
-Photos live on a dedicated FAT32 partition (`p3`, label `zerosnap`) mounted at
-`/boot/firmware/Camera`; `.preview/*.565` thumbnails live beside them. Fresh
-installs keep the 512 MB `p1` bootfs untouched and split the rest of the card
-about 50/50 between rootfs (`p2`) and photos (`p3`), offline:
-
-- `deploy/deploy.sh` does it on the Linux PC before mounting (`e2fsck` +
-  `resize2fs` + partition table update, then `mkfs.fat`);
-- the live installer / Windows FAT path does it on the Pi's one-shot initramfs
-  boot (`install/initramfs-hook.sh` + `photo-repartition.sh`), followed by
-  `zerosnap-photo-setup.service` (`photo-setup.sh`) which formats/migrates,
-  writes the PARTUUID fstab entry, removes the `zerosnap.photo=1` token and
-  restores `auto_initramfs=0`.
-
-Rootfs keeps at least `used + 2 GiB` (or `resize2fs minimum + 256 MiB`);
-photos get at least ~1 GiB. Existing `p3`, existing fstab entries and existing
-FAT32 filesystems are never overwritten. If the card is too small or initramfs
-preparation fails, the installer logs a warning and keeps photos on bootfs in
-`/boot/firmware/Camera`; the failure status is in `/boot/firmware/zerosnap-photo.status`.
-
 ## The daemon
 
 `app/daemon.py` is deliberately boring:
@@ -100,7 +79,7 @@ preparation fails, the installer logs a warning and keeps photos on bootfs in
    `global_camera_info()` once (fail fast if empty so the supervisor restarts
    with a fresh libcamera singleton);
 3. start `Picamera2Service` with a `DeferredStorage` facade, so the camera can
-   open and publish preview frames before the photo partition is mounted;
+   open and publish preview frames before `/boot/firmware` is mounted;
    photos/gallery counts wait for the real `Storage` to attach;
 4. every ~8 ms: poll one command, republish state, and if the preview array
    changed, convert it to RGB565 and publish it.
@@ -129,8 +108,9 @@ when the file is absent) and continues to the viewfinder, so a dead touch panel
 cannot trap the device.
 
 If the UI cannot link within a second it retries forever; if the camera fails,
-the daemon retries every 5 s. Three fast UI failures stop the service so the
-console (with the log) stays visible on the panel.
+the daemon retries every 5 s (an empty libcamera enumeration is different: the
+daemon exits so the supervisor starts a fresh process). Three fast UI failures
+stop the service so the console (with the log) stays visible on the panel.
 
 ## Failure handling
 
@@ -140,8 +120,7 @@ console (with the log) stays visible on the panel.
 | camera kernel drivers/sensor never appear | 60 s wait times out, sysfs summary logged, daemon exits for supervisor restart |
 | libcamera enumerates no camera | daemon exits immediately; supervisor restarts with a fresh libcamera singleton |
 | camera open fails | daemon logs it and retries every 5 s |
-| photo partition missing | camera works with preview; `DeferredStorage` retries the mount in background, photos disabled until it appears |
-| photo setup fails on first boot | token removed, photos stay on bootfs, status/log on bootfs, system boots normally |
+| media partition missing | camera works with preview; `DeferredStorage` retries the mount in background, photos disabled until it appears |
 | UI crashes 3× in 120 s | service exits; tty1 shows the console |
 | touch missing at boot | UI retries the device every 2 s; saved transform is used meanwhile |
 | calibration wizard times out | saved transform (identity if absent) stays active; UI continues |

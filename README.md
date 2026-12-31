@@ -72,12 +72,8 @@ does not use a display server at all.
 - **5 MP stills** (2592×1944) from an OV5647.
 - **On-device gallery** with instant thumbnails: the daemon pre-renders a
   320×240 RGB565 preview next to each photo, so the UI never decodes a JPEG.
-- **Photos live on a dedicated FAT32 photo partition** (volume label
-  `zerosnap`, mounted at `/boot/firmware/Camera`). A fresh install shrinks/grows
-  rootfs and creates it from about half the card, so photos never fill the
-  512 MB boot partition; Windows/macOS can pull them off the `zerosnap` volume
-  with no extra tools. Cards too small to split fall back to the bootfs
-  `Camera` folder.
+- **Photos land on the FAT32 boot partition** (`/boot/firmware/Camera`), so you
+  can pull them off on Windows or macOS with no extra tools.
 - **Touch calibration on every boot** — the panel is rotated 270° while the
   ADS7846 reports native axes; two taps solve the transform before you use the
   camera. The saved config is only the fallback if the wizard times out.
@@ -93,7 +89,7 @@ does not use a display server at all.
 | Raspberry Pi Zero v1.3 | ARMv6, 512 MB. Zero W is the same; Zero 2 W is faster. |
 | 2.4" ILI9341 SPI LCD, 320×240 | The common "tft9341" module with an ADS7846 resistive touch panel. |
 | OV5647 camera | Any libcamera-supported sensor should work. |
-| microSD, 16 GB+ recommended | Photos live on a dedicated FAT32 partition; some 8 GB cards keep the bootfs fallback layout. |
+| microSD, 8 GB+ | Photos live on the boot partition. |
 
 The installer ships the `tft9341` device-tree overlay (taken from LCD-show) and
 adds `speed=32000000,fps=60,txbuflen=65536` to `config.txt`.
@@ -109,22 +105,16 @@ pcmanfm.
 Nothing has to run on the Pi: the card is mounted on the PC, the UI is
 cross-compiled, and the installer edits the card directly.
 
-**Linux** (`clang` + `lld` + `rsync` + `python3` + `e2fsprogs` + `util-linux` + `dosfstools`):
+**Linux** (`clang` + `lld` + `rsync` + `python3`):
 
 ```bash
-sudo apt install -y clang lld rsync python3 e2fsprogs util-linux dosfstools
+sudo apt install -y clang lld rsync python3
 git clone https://github.com/hellohub1212/zerosnap.git
 cd zerosnap
 sudo bash deploy/deploy.sh
 # more than one card attached:
 # sudo bash deploy/deploy.sh --disk /dev/sdX
 ```
-
-On a fresh card the Linux deployer unmounts it, resizes `rootfs` offline and
-creates the 50/50 photo partition (`p3`, label `zerosnap`) before installing,
-so the card is ready as soon as it is unmounted. Existing `p3` partitions and
-photos are left alone. Without `dosfstools` the empty `p3` is formatted and
-migrated on the Pi's first boot.
 
 **Windows** (native, no WSL, no ext4 access):
 
@@ -137,13 +127,9 @@ powershell -ExecutionPolicy Bypass -File deploy\deploy.ps1
 Windows cannot read the card's ext4 root partition, so the script only writes
 the FAT boot partition: it copies a deployment payload there and adds a
 one-shot `systemd.run` hook to `cmdline.txt`. **On the next boot the Pi installs
-ZeroSnap by itself (about 1–3 minutes) and reboots. On the second boot a
-one-shot initramfs hook resizes rootfs offline, creates the FAT32 photo
-partition and migrates any photos before the camera starts** — no interaction
-on the board. The install log is `zerosnap-firstboot.log`;
-`zerosnap-photo.status` and `zerosnap-photo-setup.log` in the card root report
-the partition/migration step. If the card is too small or the initramfs cannot
-be prepared, photos stay on bootfs and the camera still boots normally.
+ZeroSnap by itself (about 1–3 minutes), reboots, and starts the camera** — no
+interaction on the board. The install log is `zerosnap-firstboot.log` in the
+card's root.
 
 Linux can use the same first-boot path (no clang, no ext4 mount):
 
@@ -163,8 +149,7 @@ settings, or `sudo raspi-config` → `System Options` → `Boot / Auto Login` �
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential git python3-picamera2 python3-numpy python3-pil \
-    e2fsprogs dosfstools initramfs-tools parted util-linux
+sudo apt install -y build-essential git python3-picamera2 python3-numpy python3-pil
 
 git clone https://github.com/hellohub1212/zerosnap.git
 cd zerosnap
@@ -178,14 +163,7 @@ The installer:
 2. installs `zerosnap-ui.service` on tty1 and disables LightDM / fbcp;
 3. adds the panel overlay and tuning to `config.txt`;
 4. pre-compiles `libyuv420.so` so boot never runs a compiler;
-5. sets up the photo partition: on a fresh card it installs a one-shot
-   initramfs hook, adds `zerosnap.photo=1`, sets `auto_initramfs=1` and
-   reboots; on the next boot rootfs is resized offline and a FAT32 partition
-   (`p3`, label `zerosnap`) is created, then `zerosnap-photo-setup.service`
-   verifies and moves existing `/boot/firmware/Camera` photos onto it, mounts it
-   at the same path, writes `/etc/fstab`, clears the token and restores
-   `auto_initramfs=0`. If the card is too small or the initramfs cannot be
-   built/verified, photos stay on bootfs and the system boots normally;
+5. creates `/boot/firmware/Camera` and its `.preview` cache;
 6. points Xorg at `/dev/fb1` and sets LightDM's autologin session to
    `zerosnap-desktop` (not the stock `LXDE-pi-x`).
 
@@ -216,10 +194,7 @@ sudo bash install/install.sh --root /mnt/card --boot /mnt/cardboot
 ```
 
 `clang` + `lld` cross-compile straight to ARMv6 with no emulator; without them
-the build falls back to `qemu-user-static` and the card's own gcc. The manual
-`install.sh --root` path keeps photos on bootfs unless you pass
-`--photo-dev /dev/sdX3` for an existing `p3`; `deploy/deploy.sh` does the
-offline repartition and passes it automatically.
+the build falls back to `qemu-user-static` and the card's own gcc.
 
 ## Touch calibration
 
@@ -282,11 +257,9 @@ Measured on a Pi Zero v1.3, 320×240, SPI requested 32 MHz (31.25 MHz effective)
 
 Startup was tuned too: firmware → kernel dropped from 15–29 s (it varied with
 FAT repair) to ~10 s, and the viewfinder service now starts at ~12 s instead of
-27–41 s. The Python import overlaps the camera-driver wait, the photo partition
-mount is waited for in the background so it never blocks the camera, PyAV is
-loaded lazily, and LightDM no longer waits 90 s for DRM devices that the SPI
-panel never provides. Details and measured markers:
-[`docs/tuning.md`](docs/tuning.md).
+27–41 s. The Python import overlaps the media-mount wait, PyAV is loaded lazily,
+and LightDM no longer waits 90 s for DRM devices that the SPI panel never
+provides. Details and measured markers: [`docs/tuning.md`](docs/tuning.md).
 
 The panel is the bottleneck. `zerosnap-bench` measures it directly:
 
@@ -320,7 +293,7 @@ native/              C11 UI, zero third-party dependencies
   tools/gen_font.py    build-time text atlas generator
   tools/make_screenshots.py  README screenshots from the real UI
 install/             installer, systemd unit, launcher, panel overlay
-deploy/              PC deployment: direct ext4 + offline split (Linux) or FAT first-boot (Win/Linux)
+deploy/              PC deployment: direct ext4 (Linux) or FAT first-boot (Win/Linux)
 docs/                architecture, tuning, screenshots
 ```
 

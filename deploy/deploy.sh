@@ -83,13 +83,11 @@ elif command -v qemu-arm-static >/dev/null 2>&1; then
     BUILD_MODE="qemu"
 else
     die "缺少编译工具。请安装其一：
-         Debian/Ubuntu: sudo apt install -y clang lld rsync python3 e2fsprogs util-linux dosfstools
-         或（不用交叉编译）: sudo apt install -y qemu-user-static rsync python3 e2fsprogs util-linux dosfstools"
+         Debian/Ubuntu: sudo apt install -y clang lld rsync python3
+         或（不用交叉编译）: sudo apt install -y qemu-user-static rsync python3"
 fi
 command -v rsync   >/dev/null 2>&1 || die "缺少 rsync"
 command -v python3 >/dev/null 2>&1 || die "缺少 python3"
-command -v blkid   >/dev/null 2>&1 || die "缺少 blkid（util-linux），请安装：sudo apt install -y util-linux"
-command -v lsblk   >/dev/null 2>&1 || die "缺少 lsblk（util-linux），请安装：sudo apt install -y util-linux"
 
 log "编译方式：$BUILD_MODE"
 
@@ -119,7 +117,6 @@ fi
 TMP=""
 cleanup() {
     if [ -n "$TMP" ]; then
-        mountpoint -q "$TMP/boot/Camera" 2>/dev/null && umount "$TMP/boot/Camera" 2>/dev/null || true
         mountpoint -q "$TMP/boot" 2>/dev/null && umount "$TMP/boot" 2>/dev/null || true
         mountpoint -q "$TMP/root" 2>/dev/null && umount "$TMP/root" 2>/dev/null || true
         rm -rf "$TMP"
@@ -165,62 +162,11 @@ find_partitions() {
     done
 }
 
-PHOTO_DEV=""
 if [ "$EXTERNAL" -eq 0 ]; then
     find_partitions
     log "根分区：$ROOT_DEV"
     log "启动分区：$BOOT_DEV"
-
-    ASKED=0
-    CARD_DISK_NAME="$(lsblk -no PKNAME "$ROOT_DEV" 2>/dev/null | head -n1 || true)"
-    [ -n "$CARD_DISK_NAME" ] || die "无法确定 $ROOT_DEV 所在的整卡设备"
-    CARD_DISK="/dev/$CARD_DISK_NAME"
-    ROOT_PART_NUM="$(cat "/sys/class/block/$(basename "$ROOT_DEV")/partition" 2>/dev/null || true)"
-    case "$CARD_DISK_NAME" in
-        *[0-9]) PHOTO_SEP=p ;;
-        *)      PHOTO_SEP="" ;;
-    esac
-    PHOTO_DEV="/dev/${CARD_DISK_NAME}${PHOTO_SEP}3"
-
-    if [ -b "$PHOTO_DEV" ] || [ -e "/sys/class/block/${PHOTO_DEV##*/}" ]; then
-        log "照片分区已存在：$PHOTO_DEV（保留现有照片，不重新分区）"
-    else
-        MISSING=""
-        for tool in dumpe2fs e2fsck resize2fs; do
-            command -v "$tool" >/dev/null 2>&1 || MISSING="$MISSING $tool"
-        done
-        if [ -n "$MISSING" ]; then
-            die "缺少离线分区工具：$MISSING。请安装：sudo apt install -y e2fsprogs util-linux dosfstools"
-        fi
-        if [ "$ROOT_PART_NUM" != "2" ]; then
-            warn "根分区不是第 2 分区（当前：${ROOT_PART_NUM:-未知}），跳过照片分区，沿用 bootfs 照片目录"
-            PHOTO_DEV=""
-        elif ! sh "$REPO_DIR/install/photo-repartition.sh" --plan \
-                "$ROOT_DEV" "$CARD_DISK" "$ROOT_PART_NUM"; then
-            warn "这张卡不满足按比例划分照片分区的条件，将沿用原来的 bootfs 照片目录"
-            PHOTO_DEV=""
-        else
-            confirm "即将把 ZeroSnap 部署到这张卡，并把剩余空间按 50/50 重新划分为系统分区和照片分区（会修改卡上的系统文件）？"
-            ASKED=1
-            if command -v mkfs.fat >/dev/null 2>&1 || command -v mkfs.vfat >/dev/null 2>&1; then
-                REPART_MODE="--apply"
-            else
-                warn "缺少 mkfs.fat（dosfstools）：照片分区将在 Pi 首次开机时格式化和迁移"
-                REPART_MODE="--apply-noformat"
-            fi
-            log "正在离线调整分区（缩容/扩容 ext4 需要等待一会儿）..."
-            if ! sh "$REPO_DIR/install/photo-repartition.sh" "$REPART_MODE" \
-                    "$ROOT_DEV" "$CARD_DISK" "$ROOT_PART_NUM"; then
-                die "分区调整失败，已停止部署；卡上的原系统仍可启动"
-            fi
-            command -v udevadm >/dev/null 2>&1 \
-                && udevadm settle --timeout=10 >/dev/null 2>&1 || true
-        fi
-    fi
-
-    if [ "$ASKED" -eq 0 ]; then
-        confirm "即将把 ZeroSnap 部署到这张卡（会修改卡上的系统文件）？"
-    fi
+    confirm "即将把 ZeroSnap 部署到这张卡（会修改卡上的系统文件）？"
 
     TMP="$(mktemp -d "${TMPDIR:-/tmp}/zerosnap-deploy.XXXXXX")"
     mkdir -p "$TMP/root" "$TMP/boot"
@@ -323,14 +269,9 @@ PY
 # Run the normal installer against the mounted card.
 # ---------------------------------------------------------------------------
 log "开始部署（首次会编译原生界面，Pi Zero 上无需编译）"
-INSTALL_ARGS=(--root "$ROOT" --boot "$BOOT")
-if [ -n "$PHOTO_DEV" ] && { [ -b "$PHOTO_DEV" ] || [ -e "/sys/class/block/${PHOTO_DEV##*/}" ]; }; then
-    INSTALL_ARGS+=(--photo-dev "$PHOTO_DEV")
-fi
-bash "$REPO_DIR/install/install.sh" "${INSTALL_ARGS[@]}"
+bash "$REPO_DIR/install/install.sh" --root "$ROOT" --boot "$BOOT"
 
 sync
 log "完成。拔出 SD 卡，插到 Pi 上开机即可。"
 log "首次开机会先进入两点触摸校准，然后进相机。"
-log "照片保存在独立的 FAT32 照片分区（Windows/macOS 可直接读取）。"
 log "回到桌面：设置 -> 退出到桌面"

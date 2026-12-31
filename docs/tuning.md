@@ -122,17 +122,9 @@ boot_delay=0
 
 and changes the `/boot/firmware` fstab entry to pass `0` with `flush,noatime`.
 The kernel has ext4, MMC, the BCM2835 SD controller and SCSI built in
-(`=y`), so normal boots do not need an initramfs to mount root.
-
-The one-shot photo partition setup is the only time an initramfs is loaded:
-the installer rebuilds `/boot/firmware/initramfs` with a pre-mount hook that
-shrinks/grows `p2` offline and creates `p3`, temporarily sets `auto_initramfs=1`
-and adds `zerosnap.photo=1`. On that boot `zerosnap-photo-setup.service` formats
-`p3` if needed, migrates photos, writes fstab, clears the token and restores
-`auto_initramfs=0`, so all later boots skip the initramfs again. Unused
-`initramfs7*`, `initramfs8` and the stale `FSCK*.REC` files are removed
-(about 50 MB). `update-initramfs.conf` keeps `backup_initramfs=no`, so the
-stock `initramfs` file is replaced rather than kept as a `.bak`.
+(`=y`), so no initramfs is needed to mount root. Unused `initramfs7*`,
+`initramfs8` and the stale `FSCK*.REC` files are removed (about 50 MB).
+The original `initramfs` is kept for rollback.
 
 `zerosnap-ui.service` starts with `DefaultDependencies=no` right after
 `systemd-remount-fs.service` instead of waiting for `basic.target`. The SPI
@@ -160,7 +152,7 @@ The slow part is Python, not libcamera: importing `numpy` + `picamera2` takes
 3. `app/daemon.py` starts the expensive imports in a helper thread. The daemon
    runs at `nice -10`; the helper calls `os.nice(19)` (effective nice 9) so it
    does not starve udev on the single core.
-4. The photo/bootfs mount is waited for in a **background thread**, not before
+4. The media/bootfs mount is waited for in a **background thread**, not before
    camera start. A `DeferredStorage` facade lets the camera open and publish
    live preview frames immediately; photo writes and gallery counts wait for
    the real `Storage` to attach once the fstab mount target appears. Before

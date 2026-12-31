@@ -1,10 +1,10 @@
 /*
  * media.h - media directory listing and premade thumbnail cache.
  *
- * Media lives on the FAT32 photo partition mounted at /boot/firmware/Camera
- * (or the bootfs Camera directory on the small-card fallback).  The Python
- * daemon writes one 320x240 RGB565 preview next to the media, under
- * .preview/, named after the media file without its extension:
+ * Media lives on the FAT32 boot partition (normally
+ * /boot/firmware/Camera).  The Python daemon writes one 320x240 RGB565
+ * preview next to the media, under .preview/, named after the media file
+ * without its extension:
  *
  *     IMG_0001.jpg  ->  .preview/IMG_0001.565
  *     VID_0002.mp4  ->  .preview/VID_0002.565
