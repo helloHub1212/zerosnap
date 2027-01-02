@@ -30,31 +30,34 @@ fi
 export HOME
 
 CACHE_DIR="$HOME/.cache/zerosnap"
-mkdir -p "$CACHE_DIR"
+[ -d "$CACHE_DIR" ] || mkdir -p "$CACHE_DIR"
 
 # One fixed, always-findable log, plus a symlink in the user's cache so both
 # "~/.cache/zerosnap/app.log" and "/var/log/zerosnap/app.log" work.
-mkdir -p /var/log/zerosnap
+[ -d /var/log/zerosnap ] || mkdir -p /var/log/zerosnap
 LOG=/var/log/zerosnap/app.log
-ln -sfn "$LOG" "$CACHE_DIR/app.log" 2>/dev/null || true
 export CAMERA_LOG_PATH="$LOG"
 COUNTER="$CACHE_DIR/crash-count"
 FIRST_FAIL="$CACHE_DIR/crash-first"
 
+# Use bash builtins for timestamps/uptime: spawning date/cut on an ARMv6 Pi
+# Zero before launching the daemon costs tenths of a second on the critical
+# startup path (the boot header alone used to fork six processes).
 log() {
-    printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG"
+    local ts
+    printf -v ts '%(%F %T)T' -1
+    printf '%s %s\n' "$ts" "$*" >> "$LOG"
 }
 
-# Seconds since boot; the same clock the kernel and systemd journals use, so
-# the camera start can be lined up with `journalctl -o short-monotonic`.
-up() { cut -d' ' -f1 /proc/uptime 2>/dev/null || echo '?'; }
-
 {
-    printf '\n===== native camera start %s =====\n' "$(date '+%F %T %Z')"
-    printf 'uptime: %s s\n' "$(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo '?')"
-    printf 'user: %s (uid=%s)\n' "$(id -un)" "$(id -u)"
-    printf 'kernel: %s\n' "$(uname -a)"
-    printf 'python: %s\n' "$(python3 --version 2>&1 || true)"
+    printf -v ts '%(%F %T %Z)T' -1
+    read -r boot_up _ < /proc/uptime 2>/dev/null || boot_up='?'
+    IFS= read -r kernel_line < /proc/version 2>/dev/null || kernel_line="$(uname -a)"
+    if [ "$EUID" -eq 0 ]; then user_name=root; else user_name="${USER:-user}"; fi
+    printf '\n===== native camera start %s =====\n' "$ts"
+    printf 'uptime: %s s\n' "$boot_up"
+    printf 'user: %s (uid=%s)\n' "$user_name" "$EUID"
+    printf 'kernel: %s\n' "$kernel_line"
 } >> "$LOG"
 
 # The kernel console shares fb1 with us; stop it from painting log lines over
@@ -62,7 +65,7 @@ up() { cut -d' ' -f1 /proc/uptime 2>/dev/null || echo '?'; }
 if [ -w /proc/sys/kernel/printk ]; then
     printf '1 4 1 7\n' > /proc/sys/kernel/printk || true
 fi
-mkdir -p /dev/shm
+[ -d /dev/shm ] || mkdir -p /dev/shm
 chmod 1777 /dev/shm 2>/dev/null || true
 
 wait_for_fb() {
@@ -128,7 +131,7 @@ daemon_supervisor() {
         # On a single-core Pi Zero, letting it outrank the static boot screen
         # cuts several seconds off the time to the first frame.  `nice` needs
         # root; a development run simply falls back to normal priority.
-        if [ "$(id -u)" -eq 0 ]; then
+        if [ "$EUID" -eq 0 ]; then
             nice -n -10 python3 -S -m app.daemon >> "$LOG" 2>&1
         else
             python3 -S -m app.daemon >> "$LOG" 2>&1
@@ -146,6 +149,43 @@ start_daemon() {
     DAEMON_PID=$!
     set +m
     log "daemon 监督进程已启动（pgid=$DAEMON_PID）"
+}
+
+# The camera modules are normally loaded at sysinit by modules-load.d.  Keep a
+# cheap fallback for an older card or an interrupted unit: only if the sysfs
+# entries are missing, let systemd-modules-load finish first and probe the
+# pipeline in the background only when it still has not happened while Python
+# starts.
+camera_module_loaded() {
+    [ -d "/sys/module/$1" ]
+}
+
+camera_modules_loaded() {
+    local m
+    for m in i2c_bcm2835 i2c_mux_pinctrl bcm2835_unicam_legacy bcm2835_isp ov5647; do
+        camera_module_loaded "$m" || return 1
+    done
+    return 0
+}
+
+camera_module_names() {
+    printf '%s\n' \
+        i2c-bcm2835 i2c-mux-pinctrl bcm2835-unicam-legacy bcm2835-isp ov5647
+}
+
+ensure_camera_modules() {
+    local m i
+    # start-camera normally races systemd-modules-load; wait briefly so the
+    # fallback never duplicates the 15 modules it is already loading.
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        camera_modules_loaded && return 0
+        sleep 0.1
+    done
+    command -v modprobe >/dev/null 2>&1 || return 0
+    log "警告：相机内核模块未预加载，后台补载"
+    while read -r m; do
+        camera_module_loaded "${m//-/_}" || modprobe "$m" >>"$LOG" 2>&1 || true
+    done < <(camera_module_names)
 }
 
 stop_daemon() {
@@ -169,7 +209,7 @@ trap cleanup EXIT INT TERM
 read_int() {
     local value=""
     if [ -f "$1" ]; then
-        value="$(cat "$1" 2>/dev/null || true)"
+        IFS= read -r value < "$1" 2>/dev/null || value=""
     fi
     if [[ "$value" =~ ^[0-9]{1,12}$ ]]; then
         printf '%s' "$value"
@@ -181,7 +221,7 @@ read_int() {
 count="$(read_int "$COUNTER" 0)"
 first="$(read_int "$FIRST_FAIL" 0)"
 if [ "$count" -ge 3 ] && [ "$first" -gt 0 ]; then
-    now="$(date +%s)"
+    printf -v now '%(%s)T' -1
     if [ $((now - first)) -le 120 ]; then
         log "启动在 120 秒内连续失败 $count 次，停止重试；console 留在 tty1 上便于排查"
         printf '0\n' > "$COUNTER"
@@ -190,21 +230,29 @@ if [ "$count" -ge 3 ] && [ "$first" -gt 0 ]; then
     fi
 fi
 
+if ! camera_modules_loaded; then
+    ensure_camera_modules &
+fi
+
 start_daemon
+ln -sfn "$LOG" "$CACHE_DIR/app.log" 2>/dev/null || true
 
 # Start the daemon first and wait for the panel in parallel.  Python's import
 # of numpy/picamera2 is the long pole, and it does not need /dev/fb1 at all.
 if wait_for_fb; then
-    log "framebuffer /dev/fb1 已就绪 (uptime $(up)s)"
+    read -r boot_up _ < /proc/uptime 2>/dev/null || boot_up='?'
+    log "framebuffer /dev/fb1 已就绪 (uptime ${boot_up}s)"
 else
-    log "警告：等待 /dev/fb1 超时（20 秒），继续启动 (uptime $(up)s)"
+    read -r boot_up _ < /proc/uptime 2>/dev/null || boot_up='?'
+    log "警告：等待 /dev/fb1 超时（20 秒），继续启动 (uptime ${boot_up}s)"
 fi
 
-started="$(date +%s)"
-log "启动 zerosnap-ui (uptime $(up)s)"
+started=$SECONDS
+read -r boot_up _ < /proc/uptime 2>/dev/null || boot_up='?'
+log "启动 zerosnap-ui (uptime ${boot_up}s)"
 "$UI" >> "$LOG" 2>&1
 rc=$?
-finished="$(date +%s)"
+finished=$SECONDS
 duration=$((finished - started))
 [ "$duration" -lt 0 ] && duration=0
 stop_daemon
@@ -240,7 +288,7 @@ if [ "$duration" -gt 60 ]; then
 else
     count="$(read_int "$COUNTER" 0)"
     first="$(read_int "$FIRST_FAIL" 0)"
-    now="$(date +%s)"
+    printf -v now '%(%s)T' -1
     if [ "$count" -eq 0 ] || [ "$first" -le 0 ] || [ $((now - first)) -gt 120 ]; then
         count=1
         first="$now"

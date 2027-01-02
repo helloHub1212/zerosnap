@@ -312,6 +312,23 @@ ads7846
 EOF
 log "modules-load: SPI panel/touch preloaded"
 
+# Load the OV5647 camera pipeline at sysinit too.  Left to udev's coldplug
+# modalias autoloading, the Unicam/ISP media nodes take ~20 s and the sensor
+# subdev ~40 s to appear on a Pi Zero, which delayed the first preview by ~40 s.
+# The list is in probe order: I2C bus/mux, Unicam, ISP, then the sensor.
+# modules-load.d reads the files in filename order; the zz- name makes the
+# panel modules (and therefore /dev/fb1 / the UI) load first, while the camera
+# modules load in parallel with Python's import.
+cat > "$ROOT/etc/modules-load.d/zerosnap-zz-camera.conf" <<'EOF'
+# ZeroSnap: bring the OV5647 camera pipeline up before udev coldplug.
+i2c-bcm2835
+i2c-mux-pinctrl
+bcm2835-unicam-legacy
+bcm2835-isp
+ov5647
+EOF
+log "modules-load: camera pipeline preloaded"
+
 # The camera UI is a plain framebuffer app and starts long before any target,
 # so graphical.target's extra services no longer compete with the camera
 # import.  Keep it as the default because LXDE's pcmanfm/lxpanel need udisks2

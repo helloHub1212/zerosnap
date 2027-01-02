@@ -303,24 +303,26 @@ class Daemon:
 
     @staticmethod
     def _preload_imports() -> None:
-        """Warm the expensive imports in a low-priority helper thread.
+        """Warm the expensive imports in a helper thread.
 
         This runs in parallel with the wait for the camera kernel drivers and
-        with the media mount.  The main daemon runs at nice -10 (set by
-        start-camera.sh); this thread is dropped to nice 9 so udev can finish
-        probing the camera drivers and the UI stays responsive on the single
-        core.  It still gets the CPU whenever boot is waiting on IO.
+        with the media mount.  It deliberately inherits the daemon's nice -10
+        (set by start-camera.sh): on a single-core Pi Zero staying at the
+        boot-services priority made the same import take 13-22 s instead of
+        ~3 s.  The camera drivers are preloaded by modules-load.d before this
+        process starts, so the import is on the critical path to the first
+        frame and should win CPU over background boot jobs.
         """
-        try:
-            os.nice(19)
-        except OSError:
-            pass
         started = time.monotonic()
         try:
             import numpy  # noqa: F401  (imported for its side effect)
             if not config.MOCK:
                 import picamera2  # noqa: F401  (same)
             from .backend import create_camera_service  # noqa: F401  (same)
+            if not config.MOCK:
+                # Also load the service module (dataclasses/queue/ctypes) so
+                # create_camera_service() only has to instantiate it later.
+                from .backend.service import Picamera2Service  # noqa: F401
             logger.info(
                 "daemon: camera imports preloaded (%.1f s)",
                 time.monotonic() - started,
